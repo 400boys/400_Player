@@ -20,10 +20,10 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config libasound2-dev libxkbcommon-dev libwayland-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev file wget
-      - name: Install Rust toolchain (1.94.0)
+      - name: Install Rust toolchain (stable)
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.94.0"
+          toolchain: "stable"
       - name: Build release binary
         run: cargo build --release --locked
       - name: Build Debian package (.deb) and tarball

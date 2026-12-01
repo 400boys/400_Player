@@ -2,36 +2,34 @@
 
 Ce document décrit la façon de compiler, de tester et de vérifier visuellement le lecteur.
 
-## Prérequis (Linux)
+## Prérequis (Linux / Windows)
 
 | Quoi | Pourquoi |
 |---|---|
-| Rust stable ≥ 1.97 (`rust-toolchain.toml`), édition 2024 | compilateur |
-| `libclang` (ex. `libclang-18-dev`) et `LIBCLANG_PATH` | `bindgen` pour `ffmpeg-sys-next` |
-| Bibliothèques de développement FFmpeg 6.1 ou plus (`libavcodec`, `libavformat`, `libavutil`, `libswscale`, `libswresample`, `libavfilter`, `libavdevice` non requis) | décodage, conversion, désentrelacement |
-| `libasound2-dev` | sortie audio (`cpal`) |
-| `pkg-config` | détection de FFmpeg |
-| Un pilote Vulkan, GL ou Metal/D3D | rendu `wgpu` (en CI : Mesa « lavapipe », rendu logiciel) |
-| `ffmpeg` (binaire) | les tests d'intégration du moteur fabriquent leurs médias avec lui ; ils sont **ignorés** s'il manque |
-| `dbus-daemon` (optionnel) | 7 tests du bus de session, ignorés s'il manque |
-| `xvfb`, `xdotool` (optionnel) | captures d'écran et scripts d'interface sans écran |
+| Rust `stable` ≥ 1.95 (`rust-toolchain.toml`), édition 2024 | compilateur |
+| `libasound2-dev` et `pkg-config` (Linux uniquement) | sortie audio (`cpal` / ALSA) |
+| Bibliothèques X11 / Wayland (`libxkbcommon-dev`, `libwayland-dev`, `libx11-dev`, etc., Linux uniquement) | fenêtrage (`eframe` / `winit`) |
+| Un pilote Vulkan, DirectX 12, Metal ou OpenGL | rendu `wgpu` (en CI : Mesa « lavapipe », rendu logiciel) |
+| `ffmpeg` et `ffprobe` (binaires, optionnels) | les tests d'intégration (`playback.rs`) et d'intégrité (`real_media.rs`) fabriquent et comparent des médias avec eux ; ils sont **ignorés** s'ils manquent (`REAL_MEDIA_REQUIRED=1` pour forcer l'échec) |
+| `dbus-daemon` (optionnel, Linux) | tests du bus de session MPRIS / instance unique, ignorés s'il manque |
+| `xvfb`, `xdotool` (optionnel, Linux) | captures d'écran et scripts d'interface sans écran |
+
+> Aucune dépendance à `libclang` ni aux bibliothèques de développement FFmpeg (`libav*-dev`) : le lecteur et ses décodeurs compilent à 100 % en Rust autonome.
 
 ## Commandes
 
 ```bash
-export LIBCLANG_PATH=/usr/lib/llvm-18/lib          # adapter à votre machine
+cargo build -p media_player_400 --profile fast            # optimisé (`opt-level = 3`), incrémental : rapide à compiler
+cargo build -p media_player_400 --release --locked        # binaire final (`target/release/media_player_400`)
 
-cargo build -p 400_media_player --profile fast             # optimisé, sans LTO : rapide à compiler
-cargo build -p 400_media_player --release                  # LTO « fat » : lent à compiler (≈ plusieurs minutes), binaire final
-
-cargo test   --workspace --profile fast            # tout (≈ 3 min sur 2 cœurs)
-cargo clippy --workspace --all-targets --profile fast
-cargo fmt --all                                    # rustfmt.toml : largeur 180
+cargo test --workspace --locked -- --test-threads=1       # suite complète (unitaires + playback + real_media)
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo fmt --all -- --check                                # rustfmt.toml : largeur 180
 ```
 
-Les tests d'intégration du moteur (`crates/400_media_player-engine/tests/playback.rs`) jouent de vrais
-fichiers générés à la demande dans `target/test-media/` avec la sortie audio **virtuelle** (aucune
-carte son requise). Ils sont sérialisés (verrou `serial()`) parce que certains mesurent des durées.
+Les tests du moteur (`crates/400_media_player-engine/tests/playback.rs` et `tests/real_media.rs`) jouent et comparent de vrais
+fichiers générés à la demande dans `target/test-media/` et `target/test-media-real/` avec la sortie audio **virtuelle** (aucune
+carte son requise). Ils utilisent un environnement sérialisé parce que plusieurs tests mesurent des durées réelles.
 
 ## Pilotage automatique de l'interface
 
