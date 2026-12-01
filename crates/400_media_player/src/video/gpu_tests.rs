@@ -14,11 +14,7 @@ struct Gpu {
 }
 
 fn gpu() -> Option<Gpu> {
-    let backends = wgpu::Backends::from_env().unwrap_or(if cfg!(target_os = "windows") {
-        wgpu::Backends::DX12
-    } else {
-        wgpu::Backends::PRIMARY
-    });
+    let backends = wgpu::Backends::from_env().unwrap_or(if cfg!(target_os = "windows") { wgpu::Backends::DX12 } else { wgpu::Backends::PRIMARY });
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     desc.backends = backends;
     let instance = wgpu::Instance::new(desc);
@@ -70,7 +66,7 @@ static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(
 fn render(g: &Gpu, frame: &FrameView, params: &DrawParams, w: u32, h: u32) -> Vec<[u8; 4]> {
     let bytes = render_to_rgba(&g.device, &g.queue, frame, params, w, h).expect("offscreen render");
     assert_eq!(bytes.len(), (w * h * 4) as usize);
-    bytes.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect()
+    bytes.as_chunks::<4>().0.iter().map(|p| [p[0], p[1], p[2], p[3]]).collect()
 }
 
 fn solid_planar8(y: u8, u: u8, v: u8, c: ColorInfo) -> (Vec<u8>, Vec<u8>, Vec<u8>, ColorInfo) {

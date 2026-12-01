@@ -203,10 +203,7 @@ pub fn paint_logo(ui: &mut Ui, rect: Rect, p: &Palette) {
         None => {
             let h = ctx.load_texture(
                 "400player-logo",
-                egui::ColorImage::from_rgba_unmultiplied(
-                    [128, 128],
-                    include_bytes!("../../../../assets/logo_bg_128.rgba"),
-                ),
+                egui::ColorImage::from_rgba_unmultiplied([128, 128], include_bytes!("../../../../assets/logo_bg_128.rgba")),
                 egui::TextureOptions::LINEAR,
             );
             let id = h.id();

@@ -118,9 +118,7 @@ impl MediaPlayer400App {
                 }
                 let dest = Rect::from_min_size(pos2(rx, ry), vec2(rw, rh));
                 let tex = self.sub_bitmaps.texture(&ctx, bm);
-                painter.add(
-                    egui::epaint::RectShape::filled(dest, CornerRadius::ZERO, Color32::WHITE).with_texture(tex, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
-                );
+                painter.add(egui::epaint::RectShape::filled(dest, CornerRadius::ZERO, Color32::WHITE).with_texture(tex, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))));
             }
         }
         let style = self.settings.subtitle_style.clone();

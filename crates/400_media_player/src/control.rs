@@ -1130,13 +1130,7 @@ impl MediaPlayer400App {
                 hist.clone()
             } else {
                 let title = p.file_stem().and_then(|s| s.to_str()).map(|s| s.to_owned());
-                media_player_400_core::settings::HistoryEntry {
-                    source: src,
-                    title,
-                    position: 0.0,
-                    duration: 0.0,
-                    last_played: 0,
-                }
+                media_player_400_core::settings::HistoryEntry { source: src, title, position: 0.0, duration: 0.0, last_played: 0 }
             };
             new_entries.push(entry);
         }
@@ -1171,13 +1165,7 @@ impl MediaPlayer400App {
                         if stop.load(std::sync::atomic::Ordering::Relaxed) {
                             break;
                         }
-                        let _ = tx.send(crate::app::ThumbResult {
-                            source,
-                            image: preview.image,
-                            duration: preview.duration,
-                            title: preview.title,
-                            generation: next_gen,
-                        });
+                        let _ = tx.send(crate::app::ThumbResult { source, image: preview.image, duration: preview.duration, title: preview.title, generation: next_gen });
                         ctx.request_repaint();
                     }
                 }

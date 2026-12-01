@@ -347,7 +347,9 @@ impl MediaPlayer400App {
             }
         }
         app.apply_cli(cli, false);
-        if app.settings.advanced_mode && let Some(last_dir) = app.settings.last_dir.clone() {
+        if app.settings.advanced_mode
+            && let Some(last_dir) = app.settings.last_dir.clone()
+        {
             let path = std::path::PathBuf::from(last_dir);
             if path.is_dir() {
                 app.open_folder_path(&path, false);
@@ -377,13 +379,7 @@ impl MediaPlayer400App {
     fn track_window(&mut self, ctx: &Context) {
         let (inner, outer, maximized, fullscreen, minimized) = ctx.input(|i| {
             let v = i.viewport();
-            (
-                v.inner_rect,
-                v.outer_rect,
-                v.maximized.unwrap_or(false),
-                v.fullscreen.unwrap_or(false),
-                v.minimized.unwrap_or(false),
-            )
+            (v.inner_rect, v.outer_rect, v.maximized.unwrap_or(false), v.fullscreen.unwrap_or(false), v.minimized.unwrap_or(false))
         });
         if minimized {
             return;
@@ -426,20 +422,14 @@ impl MediaPlayer400App {
                 continue;
             }
             if let Some(img) = res.image {
-                if self.library_thumbnails.len() >= MAX_LIBRARY_THUMBS && !self.library_thumbnails.contains_key(&res.source) {
-                    if let Some(first_key) = self.library_thumbnails.keys().next().cloned() {
-                        self.library_thumbnails.remove(&first_key);
-                    }
+                if self.library_thumbnails.len() >= MAX_LIBRARY_THUMBS
+                    && !self.library_thumbnails.contains_key(&res.source)
+                    && let Some(first_key) = self.library_thumbnails.keys().next().cloned()
+                {
+                    self.library_thumbnails.remove(&first_key);
                 }
-                let color_image = egui::ColorImage::from_rgba_unmultiplied(
-                    [img.width as usize, img.height as usize],
-                    &img.data,
-                );
-                let tex = ctx.load_texture(
-                    format!("lib-thumb-{}", self.library_thumbnails.len()),
-                    color_image,
-                    egui::TextureOptions::LINEAR,
-                );
+                let color_image = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.data);
+                let tex = ctx.load_texture(format!("lib-thumb-{}", self.library_thumbnails.len()), color_image, egui::TextureOptions::LINEAR);
                 self.library_thumbnails.insert(res.source.clone(), tex);
             }
             for entry in &mut self.folder_entries {

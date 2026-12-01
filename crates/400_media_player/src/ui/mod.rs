@@ -4,6 +4,7 @@
 pub mod icons_gen;
 pub use icons_gen as icons;
 
+pub mod advanced;
 pub mod dialogs;
 pub mod dock;
 pub mod equalizer;
@@ -17,7 +18,6 @@ pub mod shortcuts;
 pub mod stage;
 pub mod topbar;
 pub mod welcome;
-pub mod advanced;
 
 use egui::{Align2, Color32, Context, CursorIcon, Event, Id, Key, Order, Pos2, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 
@@ -60,11 +60,7 @@ impl MediaPlayer400App {
         self.draw_osd(&ctx, stage, now);
         self.draw_stats(&ctx, stage);
         self.draw_toasts(&ctx, stage, now);
-        let show_topbar = if self.source.is_some() {
-            controls > 0.01
-        } else {
-            !self.settings.advanced_mode
-        };
+        let show_topbar = if self.source.is_some() { controls > 0.01 } else { !self.settings.advanced_mode };
         if show_topbar {
             self.draw_topbar(&ctx, stage, controls);
         }

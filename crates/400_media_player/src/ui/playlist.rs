@@ -144,12 +144,9 @@ impl MediaPlayer400App {
             ui.horizontal(|ui| {
                 ui.add_space(pad);
                 let w = (ui.available_width() - pad).max(80.0);
-                egui::Frame::NONE
-                    .fill(p.sunken)
-                    .stroke(Stroke::new(1.0, p.border))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(egui::Margin::symmetric(10, 5))
-                    .show(ui, |ui| {
+                egui::Frame::NONE.fill(p.sunken).stroke(Stroke::new(1.0, p.border)).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(10, 5)).show(
+                    ui,
+                    |ui| {
                         ui.set_width((w - 22.0).max(60.0));
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(crate::widgets::icon_text(icons::SEARCH, 15.0, p.text_faint));
@@ -163,7 +160,8 @@ impl MediaPlayer400App {
                         if !self.playlist_filter.is_empty() && IconButton::new(icons::X).size(20.0).tip(t(T::Reset)).show(ui, p).clicked() {
                             self.playlist_filter.clear();
                         }
-                    });
+                    },
+                );
             });
         }
         ui.add_space(10.0);

@@ -182,11 +182,8 @@ fn native_options(settings: &Settings) -> eframe::NativeOptions {
     }
 
     let mut setup = WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(if cfg!(target_os = "windows") {
-        eframe::wgpu::Backends::DX12
-    } else {
-        eframe::wgpu::Backends::PRIMARY
-    });
+    setup.instance_descriptor.backends =
+        eframe::wgpu::Backends::from_env().unwrap_or(if cfg!(target_os = "windows") { eframe::wgpu::Backends::DX12 } else { eframe::wgpu::Backends::PRIMARY });
     setup.power_preference = eframe::wgpu::PowerPreference::from_env().unwrap_or_default();
     let base = setup.device_descriptor.clone();
     setup.device_descriptor = Arc::new(move |adapter| {
@@ -198,10 +195,5 @@ fn native_options(settings: &Settings) -> eframe::NativeOptions {
         desc
     });
 
-    eframe::NativeOptions {
-        viewport,
-        wgpu_options: WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() },
-        dithering: false,
-        ..Default::default()
-    }
+    eframe::NativeOptions { viewport, wgpu_options: WgpuConfiguration { wgpu_setup: WgpuSetup::CreateNew(setup), ..Default::default() }, dithering: false, ..Default::default() }
 }

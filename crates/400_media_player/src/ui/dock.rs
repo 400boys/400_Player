@@ -322,13 +322,7 @@ impl MediaPlayer400App {
                 }
                 if !compact && has_audio {
                     let audio_fx = self.audio_delay.abs() > 1e-3 || self.settings.night_mode || self.settings.eq.enabled;
-                    let r = IconButton::new(icons::HEADPHONES)
-                        .size(38.0)
-                        .glass()
-                        .active(audio_fx)
-                        .tip(t(T::AudioTrack))
-                        .shortcut(Action::CycleAudio.shortcut_label())
-                        .show(ui, p);
+                    let r = IconButton::new(icons::HEADPHONES).size(38.0).glass().active(audio_fx).tip(t(T::AudioTrack)).shortcut(Action::CycleAudio.shortcut_label()).show(ui, p);
                     if r.clicked() && !self.swallow_click {
                         self.open_menu(pos2(r.rect.center().x, r.rect.top() - 12.0), true, Page::Audio);
                     }
