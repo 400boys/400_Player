@@ -345,13 +345,7 @@ impl Player {
         let c = &sh.counters;
         let audio = sh.audio.read().clone();
         let (audio_buffer_ms, underruns, latency_ms, device, is_virtual) = match &audio {
-            Some(h) => (
-                h.shared.buffered_ms(),
-                h.shared.underruns.load(Ordering::Relaxed),
-                h.shared.latency().as_secs_f32() * 1000.0,
-                h.name.clone(),
-                h.is_virtual,
-            ),
+            Some(h) => (h.shared.buffered_ms(), h.shared.underruns.load(Ordering::Relaxed), h.shared.latency().as_secs_f32() * 1000.0, h.name.clone(), h.is_virtual),
             None => (0.0, 0, 0.0, String::new(), false),
         };
         let pos = {
@@ -897,9 +891,8 @@ impl Controller {
         let Phase::Buffering { epoch, since, target, accurate } = self.phase else { return };
         let Some(r) = self.ready.as_ref() else { return };
         let frames = &self.shared.frames;
-        let video_ok = !r.has_video
-            || (!frames.is_empty() && ((accurate && frames.len() >= 2) || frames.len() >= 6 || since.elapsed() > Duration::from_millis(1000)))
-            || frames.drained();
+        let video_ok =
+            !r.has_video || (!frames.is_empty() && ((accurate && frames.len() >= 2) || frames.len() >= 6 || since.elapsed() > Duration::from_millis(1000))) || frames.drained();
         let audio_ok = !r.has_audio
             || self.audio.as_ref().is_none_or(|a| {
                 let s = &a.shared;

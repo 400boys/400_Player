@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/400_media_player-core", "crates/400_media_player-engine", "crates/400_media_player"]
+members = ["crates/400_media_player-core", "crates/400_media_player-engine", "crates/400_media_player", "crates/400_media_player-av1"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,7 @@ categories = ["multimedia::video", "multimedia::audio"]
 [workspace.dependencies]
 media_player_400-core = { path = "crates/400_media_player-core" }
 media_player_400-engine = { path = "crates/400_media_player-engine" }
+media_player_400-av1 = { path = "crates/400_media_player-av1" }
 
 anyhow = "1"
 thiserror = "2"
@@ -34,6 +35,7 @@ chardetng = "1"
 encoding_rs = "0.8"
 clap = { version = "4", features = ["derive"] }
 cpal = "0.18"
+gif = { version = "0.14", default-features = false, features = ["std"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "wayland", "x11", "clipboard", "system_fonts"] }
 rfd = "0.17"
@@ -47,14 +49,40 @@ rust_h264 = "0.6"
 rust_h265 = "0.4"
 oxideav-core = "0.1"
 oxideav-ac3 = "0.0"
+oxideav-dts = "0.0.3"
+oxideav-tta = { version = "0.0.4", default-features = false }
+oxideav-wavpack = "0.0.5"
+oxideav-speex = "0.0.12"
 oxideav-aac = "0.1"
 oxideav-opus = "0.0"
 oxideav-vorbis = "0.0"
 oxideav-mp1 = "0.0"
+oxideav-mp2 = "0.0"
 oxideav-mp3 = "0.1"
-oxideav-mpeg12video = "0.0"
+oxideav-mpeg12video = "0.0.14"
+vp8-decoder = "0.1.2"
 oxideav-mpeg4video = "0.1"
 oxideav-prores = "0.1"
+oxideav-ffv1 = "0.0"
+oxideav-huffyuv = "0.0"
+oxideav-utvideo = "0.0"
+oxideav-cinepak = "0.0"
+oxideav-h263 = "0.0"
+oxideav-msmpeg4 = "0.0"
+# remade_ffmpeg_rs (pure-Rust FFmpeg remake): primary decoders of the engine. Only the codec crates
+# actually used are pulled in, not the `remade-ffmpeg` facade (which would add JPEG-XL, AVIF, WebP...).
+rff-core = "0.8"
+rff-codec = "0.8"
+rff-format = "0.8"
+rff-codec-h264 = { version = "0.3", features = ["asm"] }
+rff-codec-hevc = "0.2"
+rff-codec-vp9 = "0.8"
+rff-codec-aac = "1.1"
+rff-codec-mp3 = "1.1"
+rff-codec-opus = "0.3"
+rff-codec-vorbis = "0.8"
+rff-codec-flac = "0.8"
+rff-codec-alac = "0.8"
 
 # Dependencies are optimised even in dev builds so the UI and the DSP stay usable.
 [profile.dev]
@@ -81,4 +109,5 @@ debug = "line-tables-only"
 
 [patch.crates-io]
 oxideav-aac = { path = "crates/oxideav-aac" }
+oxideav-speex = { path = "crates/oxideav-speex" }
 rust_h264 = { path = "crates/rust_h264" }

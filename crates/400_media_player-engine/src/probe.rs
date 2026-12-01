@@ -73,9 +73,7 @@ pub fn probe(source: &str, prefs: &LangPrefs) -> Result<MediaInfo> {
 // -------------------------------------------------------------------------------------------------
 
 fn clean_lang(lang: Option<&str>) -> Option<String> {
-    lang.map(str::trim)
-        .filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("und") && !l.eq_ignore_ascii_case("unk"))
-        .map(str::to_owned)
+    lang.map(str::trim).filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case("und") && !l.eq_ignore_ascii_case("unk")).map(str::to_owned)
 }
 
 fn video_info(stream: &StreamDesc) -> VideoStreamInfo {
@@ -353,7 +351,7 @@ mod tests {
 
     #[test]
     fn missing_files_fail_cleanly() {
-        let err = open_input("/definitely/not/here.mp4", Arc::new(AtomicBool::new(false))).err().expect("must fail");
+        let err = open_input("/definitely/not/here.mp4", Arc::new(AtomicBool::new(false))).expect_err("must fail");
         assert!(matches!(err, EngineError::Open { .. }), "{err}");
     }
 }

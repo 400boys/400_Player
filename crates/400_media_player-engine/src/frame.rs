@@ -345,12 +345,7 @@ impl RawVideoFrame {
             Pixel::GRAY8 => vec![plane(width, height, 1, 0)],
             Pixel::PAL8 => vec![plane(width, height, 1, 0), plane(256, 1, 4, 0)],
             Pixel::YUVA420P => {
-                vec![
-                    plane(width, height, 1, 16),
-                    plane(cw, ch, 1, 128),
-                    plane(cw, ch, 1, 128),
-                    plane(width, height, 1, 255),
-                ]
+                vec![plane(width, height, 1, 16), plane(cw, ch, 1, 128), plane(cw, ch, 1, 128), plane(width, height, 1, 255)]
             }
         };
         Self {
@@ -370,16 +365,8 @@ impl RawVideoFrame {
         }
     }
 
-    pub fn from_planar_buffers(
-        format: Pixel,
-        width: u32,
-        height: u32,
-        buffers: Vec<(Vec<u8>, usize, u32, u32)>,
-    ) -> Self {
-        let planes = buffers
-            .into_iter()
-            .map(|(data, stride, width, height)| PlaneBuf { data, stride, width, height })
-            .collect();
+    pub fn from_planar_buffers(format: Pixel, width: u32, height: u32, buffers: Vec<(Vec<u8>, usize, u32, u32)>) -> Self {
+        let planes = buffers.into_iter().map(|(data, stride, width, height)| PlaneBuf { data, stride, width, height }).collect();
         Self {
             format,
             width,
@@ -588,11 +575,7 @@ impl RawVideoFrame {
             Pixel::PAL8 => {
                 let idx = self.planes[0].data[y * self.planes[0].stride + x] as usize * 4;
                 let pal = &self.planes[1].data;
-                if idx + 4 <= pal.len() {
-                    [pal[idx], pal[idx + 1], pal[idx + 2], 255]
-                } else {
-                    [0, 0, 0, 255]
-                }
+                if idx + 4 <= pal.len() { [pal[idx], pal[idx + 1], pal[idx + 2], 255] } else { [0, 0, 0, 255] }
             }
             _ => {
                 let (yv, u, v) = self.sample_yuv8(x as u32, y as u32);
@@ -789,7 +772,7 @@ impl RgbaImage {
         }
         let mut acc = [0u64; 3];
         let mut n = 0u64;
-        for px in self.data.chunks_exact(4).step_by(7) {
+        for px in self.data.as_chunks::<4>().0.iter().step_by(7) {
             acc[0] += u64::from(px[0]);
             acc[1] += u64::from(px[1]);
             acc[2] += u64::from(px[2]);

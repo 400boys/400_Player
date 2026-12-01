@@ -33,11 +33,7 @@ impl EmbeddedSubs {
         let stream = input.stream(index).ok_or_else(|| EngineError::Other(format!("no stream #{index}")))?;
         let fallback_canvas = video_size.unwrap_or((1920, 1080));
         let decoder = SubtitleDecoder::new(stream, fallback_canvas);
-        let header = if stream.extra_data.is_empty() {
-            AssHeader::default()
-        } else {
-            AssHeader::parse(&String::from_utf8_lossy(&stream.extra_data))
-        };
+        let header = if stream.extra_data.is_empty() { AssHeader::default() } else { AssHeader::parse(&String::from_utf8_lossy(&stream.extra_data)) };
         Ok(Self { index, decoder, time_base: stream.time_base_sec(), header, track })
     }
 

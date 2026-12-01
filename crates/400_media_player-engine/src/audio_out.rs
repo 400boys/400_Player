@@ -438,7 +438,7 @@ impl Renderer {
                 && let Some(tap) = self.tap.as_mut()
             {
                 self.mono.clear();
-                self.mono.extend(audible.chunks_exact(2).map(|f| 0.5 * (f[0] + f[1])));
+                self.mono.extend(audible.as_chunks::<2>().0.iter().map(|f| 0.5 * (f[0] + f[1])));
                 let _ = tap.push_partial_slice(&self.mono);
             }
             let mut vg = self.vol_gain;
@@ -449,7 +449,7 @@ impl Renderer {
                     *s = soft_clip(*s);
                 }
             } else {
-                for f in audible.chunks_exact_mut(2) {
+                for f in audible.as_chunks_mut::<2>().0 {
                     vg += vstep;
                     pg = (pg + pstep).clamp(0.0, 1.0);
                     let g = vg * pg;
@@ -489,12 +489,12 @@ impl Renderer {
                 }
             }
             1 => {
-                for (d, f) in data.iter_mut().zip(stereo.chunks_exact(2)) {
+                for (d, f) in data.iter_mut().zip(stereo.as_chunks::<2>().0.iter()) {
                     *d = T::from_sample(0.5 * (f[0] + f[1]));
                 }
             }
             n => {
-                for (d, f) in data.chunks_exact_mut(n).zip(stereo.chunks_exact(2)) {
+                for (d, f) in data.chunks_exact_mut(n).zip(stereo.as_chunks::<2>().0.iter()) {
                     d[0] = T::from_sample(f[0]);
                     d[1] = T::from_sample(f[1]);
                     for x in &mut d[2..] {
@@ -998,7 +998,7 @@ mod tests {
             r.render_stereo(&mut out, 0);
         }
         assert!(out.iter().all(|v| v.abs() < 1e-6), "muted output must be silent");
-        // 2× volume on a hot signal never exceeds full scale
+        // 200 % volume on a hot signal never exceeds full scale
         sh.set_muted(false);
         sh.set_volume(2.0);
         for _ in 0..30 {
@@ -1007,6 +1007,25 @@ mod tests {
         }
         assert!(out.iter().all(|v| v.abs() <= 1.0));
         assert!(out.iter().any(|v| v.abs() > 0.9));
+    }
+
+    /// The same slider position as VLC gives the same loudness: 200 % is ×8 (+18 dB), 125 % is
+    /// ×1.953, 100 % is untouched. (A quiet tone is used so the soft clipper stays out of the way.)
+    #[test]
+    fn amplification_above_100_percent_is_as_loud_as_vlc() {
+        for (volume, gain) in [(1.0f32, 1.0f32), (1.25, 1.953_125), (2.0, 8.0)] {
+            let (sh, _clock, mut link, mut r) = setup();
+            let e = sh.epoch.load(Ordering::Relaxed);
+            sh.gate.store(true, Ordering::Release);
+            sh.set_volume(volume);
+            let mut out = vec![0.0f32; 960];
+            for _ in 0..30 {
+                while link.try_push(&vec![0.05f32; 960], mark(e, 480, 1.0, false)) {}
+                r.render_stereo(&mut out, 0);
+            }
+            let heard = out[out.len() - 1];
+            assert!((heard - 0.05 * gain).abs() < 1e-4, "{volume}: heard {heard}, expected {}", 0.05 * gain);
+        }
     }
 
     #[test]

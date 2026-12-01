@@ -221,11 +221,7 @@ fn run(job: Job) {
                 }
             }
         }
-        let pause = if job.shared.state() == crate::shared::PlayState::Playing {
-            Duration::from_millis(150)
-        } else {
-            Duration::from_millis(40)
-        };
+        let pause = if job.shared.state() == crate::shared::PlayState::Playing { Duration::from_millis(150) } else { Duration::from_millis(40) };
         thread::sleep(pause);
     }
 }
@@ -440,7 +436,7 @@ pub(crate) fn tonemap_rgba(data: &mut [u8], color: ColorInfo) {
             }
         })
         .collect();
-    for px in data.chunks_exact_mut(4) {
+    for px in data.as_chunks_mut::<4>().0 {
         let mut lin = [lut[px[0] as usize], lut[px[1] as usize], lut[px[2] as usize]];
         if color.transfer == Transfer::Hlg {
             let ys = 0.2627 * lin[0] + 0.678 * lin[1] + 0.0593 * lin[2];
@@ -483,20 +479,12 @@ pub fn extract_media_preview(source: &str, target_sec: f64, stop: Arc<AtomicBool
 
     // 1. Check for audio cover art
     if let Some(cover) = crate::probe::cover_art(&input) {
-        return Some(MediaPreview {
-            image: Some(cover),
-            duration,
-            title,
-        });
+        return Some(MediaPreview { image: Some(cover), duration, title });
     }
 
     // 2. Check for video stream
     let Some(index) = info.selected_video else {
-        return Some(MediaPreview {
-            image: None,
-            duration,
-            title,
-        });
+        return Some(MediaPreview { image: None, duration, title });
     };
 
     let start_offset = container_start_offset(&input);
@@ -506,28 +494,12 @@ pub fn extract_media_preview(source: &str, target_sec: f64, stop: Arc<AtomicBool
     decoder.skip_frame(DiscardMode::NonKey);
     input.discard_except(&[index]);
 
-    let mut grabber = Grabber {
-        input,
-        decoder,
-        index,
-        time_base,
-        start_offset,
-        lead: 0.0,
-        stop,
-    };
+    let mut grabber = Grabber { input, decoder, index, time_base, start_offset, lead: 0.0, stop };
 
-    let target = if duration > 2.0 {
-        (duration * 0.1).clamp(0.5, target_sec.max(2.0))
-    } else {
-        0.0
-    };
+    let target = if duration > 2.0 { (duration * 0.1).clamp(0.5, target_sec.max(2.0)) } else { 0.0 };
 
     let image = grabber.grab(target, 5.0).or_else(|| grabber.grab(0.0, 10.0));
-    Some(MediaPreview {
-        image,
-        duration,
-        title,
-    })
+    Some(MediaPreview { image, duration, title })
 }
 
 #[cfg(test)]

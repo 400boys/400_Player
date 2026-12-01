@@ -85,14 +85,7 @@ fn bwdif_frame(prev: &RawVideoFrame, cur: &RawVideoFrame, next: &RawVideoFrame) 
     let tff = cur.top_field_first();
     let planes = cur.planes_count();
     let bps = match cur.format() {
-        Pixel::YUV420P10LE
-        | Pixel::YUV422P10LE
-        | Pixel::YUV444P10LE
-        | Pixel::YUV420P12LE
-        | Pixel::YUV422P12LE
-        | Pixel::YUV444P12LE
-        | Pixel::P010LE
-        | Pixel::P016LE => 2,
+        Pixel::YUV420P10LE | Pixel::YUV422P10LE | Pixel::YUV444P10LE | Pixel::YUV420P12LE | Pixel::YUV422P12LE | Pixel::YUV444P12LE | Pixel::P010LE | Pixel::P016LE => 2,
         _ => 1,
     };
 
@@ -258,6 +251,12 @@ impl Deinterlacer {
             active.flush(out);
         }
         self.graph = None;
+    }
+}
+
+impl Default for Deinterlacer {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

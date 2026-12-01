@@ -58,14 +58,7 @@ struct Resampler {
 
 impl Resampler {
     fn new(f: &RawAudioFrame, out_rate: u32) -> Self {
-        Self {
-            channels: f.channels.max(1),
-            in_rate: f.sample_rate.max(8000),
-            out_rate: out_rate.max(8000),
-            frac_pos: 0.0,
-            hist: [(0.0, 0.0); 2],
-            has_hist: false,
-        }
+        Self { channels: f.channels.max(1), in_rate: f.sample_rate.max(8000), out_rate: out_rate.max(8000), frac_pos: 0.0, hist: [(0.0, 0.0); 2], has_hist: false }
     }
 
     fn matches(&self, f: &RawAudioFrame) -> bool {
@@ -149,11 +142,7 @@ impl Resampler {
                 out.push(l);
                 out.push(r);
             }
-            self.hist = if in_frames >= 2 {
-                [raw_pair(in_frames - 2), raw_pair(in_frames - 1)]
-            } else {
-                [self.hist[1], raw_pair(0)]
-            };
+            self.hist = if in_frames >= 2 { [raw_pair(in_frames - 2), raw_pair(in_frames - 1)] } else { [self.hist[1], raw_pair(0)] };
             return;
         }
 
@@ -185,11 +174,7 @@ impl Resampler {
             pos += step;
         }
         self.frac_pos = pos - in_frames as f64;
-        self.hist = if in_frames >= 2 {
-            [raw_pair(in_frames - 2), raw_pair(in_frames - 1)]
-        } else {
-            [self.hist[1], raw_pair(0)]
-        };
+        self.hist = if in_frames >= 2 { [raw_pair(in_frames - 2), raw_pair(in_frames - 1)] } else { [self.hist[1], raw_pair(0)] };
     }
 }
 

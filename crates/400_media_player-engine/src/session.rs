@@ -115,15 +115,7 @@ fn open_video(input: &ContainerInput, index: usize, cfg: &EngineConfig) -> Resul
     let hw = if cfg.hw_decode { hwaccel::attach(&codec, stream.bit_depth) } else { None };
     let frame_dur = stream.fps_f64().filter(|f| *f > 0.0).map_or(1.0 / 25.0, |f| (1.0 / f).clamp(1.0 / 240.0, 1.0));
     let sar = if stream.sar.0 > 0 && stream.sar.1 > 0 { stream.sar.0 as f32 / stream.sar.1 as f32 } else { 1.0 };
-    Ok(OpenedVideo {
-        decoder,
-        codec,
-        hw,
-        time_base: stream.time_base_sec(),
-        time_base_ratio: stream.time_base,
-        frame_dur,
-        sar,
-    })
+    Ok(OpenedVideo { decoder, codec, hw, time_base: stream.time_base_sec(), time_base_ratio: stream.time_base, frame_dur, sar })
 }
 
 struct OpenedAudio {

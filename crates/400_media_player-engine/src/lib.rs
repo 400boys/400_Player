@@ -31,20 +31,37 @@
 
 #![forbid(unsafe_code)]
 
+mod adpcm;
+mod animvideo;
 mod audio_dec;
 mod audio_out;
+mod audiofiles;
+mod avi;
 pub mod codecs;
 pub mod container;
 pub mod deinterlace;
 mod demux;
 mod error;
+mod flv;
+mod fmp4;
 pub mod frame;
+mod gifanim;
 mod hwaccel;
+mod losslessfiles;
+mod mpeg12;
+mod mpegps;
+mod mpegts;
+mod ogg;
 mod player;
 mod probe;
 mod queue;
+mod rawaudio;
+mod rawvideo;
+mod reorder;
+pub mod rff_dec;
 mod session;
 mod shared;
+mod streamsar;
 mod subs;
 mod thumbs;
 mod util;

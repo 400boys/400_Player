@@ -67,15 +67,7 @@ fn write_opt_str(out: &mut Vec<u8>, s: Option<&str>) {
     }
 }
 
-fn build_container(
-    prefix: &[u8],
-    format_name: &str,
-    duration: f64,
-    start_time: f64,
-    program_stream_seek: bool,
-    streams: &[RawStream],
-    packets: &[RawPkt],
-) -> Vec<u8> {
+fn build_container(prefix: &[u8], format_name: &str, duration: f64, start_time: f64, program_stream_seek: bool, streams: &[RawStream], packets: &[RawPkt]) -> Vec<u8> {
     let mut out = Vec::from(prefix);
     out.extend_from_slice(b"L4M0IDX1");
     write_str(&mut out, format_name);
@@ -219,23 +211,11 @@ pub fn av_mp4() -> Option<PathBuf> {
         // Interleave 150 video frames (40 ms each) and 300 audio packets (20 ms = 882 samples each)
         let mut packets = Vec::with_capacity(450);
         for i in 0..150i64 {
-            packets.push(RawPkt {
-                stream_index: 0,
-                pts: i * 40,
-                duration: 40,
-                is_key: i % 25 == 0,
-                data: l4v1_testsrc(i as u32),
-            });
+            packets.push(RawPkt { stream_index: 0, pts: i * 40, duration: 40, is_key: i % 25 == 0, data: l4v1_testsrc(i as u32) });
             for a in 0..2i64 {
                 let ai = i * 2 + a;
                 let s0 = ai * 882;
-                packets.push(RawPkt {
-                    stream_index: 1,
-                    pts: s0,
-                    duration: 882,
-                    is_key: true,
-                    data: l4a1_sine(882, 440.0, s0),
-                });
+                packets.push(RawPkt { stream_index: 1, pts: s0, duration: 882, is_key: true, data: l4a1_sine(882, 440.0, s0) });
             }
         }
         let prefix = b"\x00\x00\x00\x14ftypisom\x00\x00\x02\x00isom";
@@ -265,13 +245,7 @@ pub fn video_only_mkv() -> Option<PathBuf> {
         }];
         let mut packets = Vec::with_capacity(120);
         for i in 0..120i64 {
-            packets.push(RawPkt {
-                stream_index: 0,
-                pts: i * 100,
-                duration: 100,
-                is_key: i % 30 == 0,
-                data: l4v1_testsrc(i as u32),
-            });
+            packets.push(RawPkt { stream_index: 0, pts: i * 100, duration: 100, is_key: i % 30 == 0, data: l4v1_testsrc(i as u32) });
         }
         build_container(b"\x1A\x45\xDF\xA3\x01\x00\x00\x00", "matroska,webm", 4.0, 0.0, false, &streams, &packets)
     })
@@ -300,13 +274,7 @@ pub fn tone_flac() -> Option<PathBuf> {
         let mut packets = Vec::with_capacity(200);
         for i in 0..200i64 {
             let s0 = i * 960;
-            packets.push(RawPkt {
-                stream_index: 0,
-                pts: s0,
-                duration: 960,
-                is_key: true,
-                data: l4a1_sine(960, 880.0, s0),
-            });
+            packets.push(RawPkt { stream_index: 0, pts: s0, duration: 960, is_key: true, data: l4a1_sine(960, 880.0, s0) });
         }
         build_container(b"fLaC\x80\x00\x00\x22", "flac", 4.0, 0.0, false, &streams, &packets)
     })
@@ -369,38 +337,14 @@ pub fn subs_mkv() -> Option<PathBuf> {
             },
         ];
         let mut packets = Vec::new();
-        packets.push(RawPkt {
-            stream_index: 2,
-            pts: 500,
-            duration: 1000,
-            is_key: true,
-            data: b"Bonjour <i>400_media_player</i>".to_vec(),
-        });
-        packets.push(RawPkt {
-            stream_index: 2,
-            pts: 2000,
-            duration: 1000,
-            is_key: true,
-            data: b"Second cue".to_vec(),
-        });
+        packets.push(RawPkt { stream_index: 2, pts: 500, duration: 1000, is_key: true, data: b"Bonjour <i>400_media_player</i>".to_vec() });
+        packets.push(RawPkt { stream_index: 2, pts: 2000, duration: 1000, is_key: true, data: b"Second cue".to_vec() });
         for i in 0..100i64 {
-            packets.push(RawPkt {
-                stream_index: 0,
-                pts: i * 40,
-                duration: 40,
-                is_key: i % 25 == 0,
-                data: l4v1_testsrc(i as u32),
-            });
+            packets.push(RawPkt { stream_index: 0, pts: i * 40, duration: 40, is_key: i % 25 == 0, data: l4v1_testsrc(i as u32) });
             for a in 0..2i64 {
                 let ai = i * 2 + a;
                 let s0 = ai * 960;
-                packets.push(RawPkt {
-                    stream_index: 1,
-                    pts: s0,
-                    duration: 960,
-                    is_key: true,
-                    data: l4a1_sine(960, 330.0, s0),
-                });
+                packets.push(RawPkt { stream_index: 1, pts: s0, duration: 960, is_key: true, data: l4a1_sine(960, 330.0, s0) });
             }
         }
         build_container(b"\x1A\x45\xDF\xA3\x01\x00\x00\x00", "matroska,webm", 4.0, 0.0, false, &streams, &packets)
@@ -440,13 +384,7 @@ pub fn colour_blocks(ext: &str) -> Option<PathBuf> {
             } else {
                 l4v1_solid(41, 240, 110) // Blue in BT.601 YUV
             };
-            packets.push(RawPkt {
-                stream_index: 0,
-                pts: start_ticks + i * 40,
-                duration: 40,
-                is_key: i % 25 == 0,
-                data,
-            });
+            packets.push(RawPkt { stream_index: 0, pts: start_ticks + i * 40, duration: 40, is_key: i % 25 == 0, data });
         }
         if is_ts {
             let mut ts_prefix = vec![0u8; 188 * 3];
@@ -483,13 +421,7 @@ pub fn interlaced_mpg() -> Option<PathBuf> {
         let mut packets = Vec::with_capacity(75);
         for i in 0..75i64 {
             let x0 = ((i as u32) * 12) % 300;
-            packets.push(RawPkt {
-                stream_index: 0,
-                pts: i * 3600,
-                duration: 3600,
-                is_key: i % 10 == 0,
-                data: l4v1_interlaced_bar(x0, 40),
-            });
+            packets.push(RawPkt { stream_index: 0, pts: i * 3600, duration: 3600, is_key: i % 10 == 0, data: l4v1_interlaced_bar(x0, 40) });
         }
         build_container(b"\x00\x00\x01\xBA\x44\x00\x04\x00", "mpeg", 3.0, 0.0, true, &streams, &packets)
     })

@@ -1,5 +1,6 @@
 //! Monotonic time and the lock-free playback clock.
 
+use crate::container::MediaReader;
 use std::hint::spin_loop;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence};
@@ -170,6 +171,34 @@ impl PlaybackClock {
     #[cfg(test)]
     pub fn is_running(&self) -> bool {
         self.anchor().rate != 0.0
+    }
+}
+
+/// Reads the file through a window, so that walking hundreds of thousands of tags costs few system calls.
+pub(crate) struct Window<'a> {
+    reader: &'a MediaReader,
+    base: u64,
+    buf: Vec<u8>,
+}
+
+impl<'a> Window<'a> {
+    const SIZE: usize = 1 << 20;
+
+    pub(crate) fn new(reader: &'a MediaReader) -> Self {
+        Self { reader, base: 0, buf: Vec::new() }
+    }
+
+    /// `n` bytes at `pos` (fewer at the end of the file).
+    pub(crate) fn get(&mut self, pos: u64, n: usize) -> &[u8] {
+        let inside = pos >= self.base && pos + n as u64 <= self.base + self.buf.len() as u64;
+        let at_end = pos >= self.base && self.base + self.buf.len() as u64 >= self.reader.len();
+        if !inside && !(at_end && pos <= self.base + self.buf.len() as u64) {
+            self.buf = self.reader.read_vec_at(pos, n.max(Self::SIZE));
+            self.base = pos;
+        }
+        let from = (pos - self.base) as usize;
+        let to = (from + n).min(self.buf.len());
+        &self.buf[from.min(to)..to]
     }
 }
 
