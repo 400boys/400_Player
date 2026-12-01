@@ -37,10 +37,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     }
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("settings.json");
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("settings.json");
     let tmp_path = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
 
     let write_tmp = (|| -> io::Result<()> {
@@ -541,7 +538,7 @@ impl History {
         self.entries.retain(|e| e.source != source);
     }
 
-    pub fn clear(&mut self, ) {
+    pub fn clear(&mut self) {
         self.entries.clear();
     }
 }
@@ -551,9 +548,7 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> PathBuf {
-        let d = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/test-settings")
-            .join(format!("400_media_player-test-{}-{name}", std::process::id()));
+        let d = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-settings").join(format!("400_media_player-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d

@@ -300,7 +300,7 @@ mod tests {
     }
 
     fn crossings_per_second(samples: &[f32]) -> f64 {
-        let mono: Vec<f32> = samples.chunks_exact(2).map(|f| f[0]).collect();
+        let mono: Vec<f32> = samples.as_chunks::<2>().0.iter().map(|f| f[0]).collect();
         let mut n = 0;
         for w in mono.windows(2) {
             if w[0] <= 0.0 && w[1] > 0.0 {
@@ -391,7 +391,7 @@ mod tests {
         }
         assert!(out.iter().all(|v| v.is_finite()));
         // 200 Hz at 0.5 amplitude: the steepest legitimate slope is 2π·200/48000·0.5 ≈ 0.013 per frame.
-        let max_step = out.chunks_exact(2).map(|f| f[0]).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        let max_step = out.as_chunks::<2>().0.iter().map(|f| f[0]).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
         assert!(max_step < 0.06, "discontinuity of {max_step}");
     }
 

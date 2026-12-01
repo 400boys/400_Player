@@ -31,17 +31,8 @@ pub struct BitmapRect {
 impl BitmapRect {
     /// Converts an 8-bit paletted subtitle bitmap (`indices` with `stride` bytes per row and a
     /// `palette` of `0xAARRGGBB` entries) into an RGBA8 [`BitmapRect`].
-    pub fn from_paletted(
-        x: i32,
-        y: i32,
-        w: u32,
-        h: u32,
-        canvas_w: u32,
-        canvas_h: u32,
-        indices: &[u8],
-        stride: usize,
-        palette: &[u32],
-    ) -> Option<Self> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_paletted(x: i32, y: i32, w: u32, h: u32, canvas_w: u32, canvas_h: u32, indices: &[u8], stride: usize, palette: &[u32]) -> Option<Self> {
         if w == 0 || h == 0 || w > 8192 || h > 8192 || stride < w as usize || palette.is_empty() {
             return None;
         }

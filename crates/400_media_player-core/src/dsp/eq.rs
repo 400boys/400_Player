@@ -152,7 +152,7 @@ impl Equalizer {
             return;
         }
         let pre = f64::from(self.preamp);
-        for frame in buf.chunks_exact_mut(2) {
+        for frame in buf.as_chunks_mut::<2>().0 {
             let mut l = f64::from(frame[0]) * pre;
             let mut r = f64::from(frame[1]) * pre;
             for b in self.bands.iter_mut().filter(|b| b.active) {

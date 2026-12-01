@@ -236,9 +236,7 @@ mod tests {
 
     #[test]
     fn sibling_discovery() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/test-sib")
-            .join(format!("400_media_player-sib-{}", std::process::id()));
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-sib").join(format!("400_media_player-sib-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(dir.join("Subs")).unwrap();
         fs::write(dir.join("Movie.mkv"), b"").unwrap();

@@ -129,7 +129,7 @@ impl Compressor {
             return;
         }
         let lookahead = self.delay.len() / 2;
-        for frame in buf.chunks_exact_mut(2) {
+        for frame in buf.as_chunks_mut::<2>().0 {
             // A broken decoder can hand over NaN or infinity: neither may reach the gain smoother,
             // which would carry it forever.
             let dry_l = if frame[0].is_finite() { frame[0] } else { 0.0 };
@@ -324,7 +324,7 @@ mod tests {
         c.set_enabled(true);
         c.process_stereo(after);
         // 200 Hz at −20 dBFS moves by at most ~0.0026 per sample; the fade must not add a step.
-        let jump = tone.chunks_exact(2).zip(tone.chunks_exact(2).skip(1)).map(|(a, b)| (b[0] - a[0]).abs()).fold(0.0f32, f32::max);
+        let jump = tone.as_chunks::<2>().0.iter().zip(tone.as_chunks::<2>().0.iter().skip(1)).map(|(a, b)| (b[0] - a[0]).abs()).fold(0.0f32, f32::max);
         assert!(jump < 0.01, "largest step {jump}");
         // And turning it off again fades back to the untouched signal.
         c.set_enabled(false);
