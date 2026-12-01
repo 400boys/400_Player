@@ -1,0 +1,11 @@
+[package]
+name = "media_player_400-av1"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Safe wrapper around rav1d (the Rust port of dav1d) for AV1 decoding. The only place of the project that needs `unsafe`: rav1d exposes a C-style API."
+
+[dependencies]
+rav1d = { version = "1.1.0", default-features = false, features = ["bitdepth_8", "bitdepth_16"] }
+libc = "0.2"

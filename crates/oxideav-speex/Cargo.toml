@@ -1,0 +1,25 @@
+[package]
+edition = "2024"
+rust-version = "1.95"
+name = "oxideav-speex"
+version = "0.0.12"
+authors = ["Mark Karpeles"]
+description = "Pure-Rust Speex (CELP speech codec) — NB/WB/UWB decoder + encoder with Ogg integration (vendored with a wideband low-band high-pass fix, see PATCHES.md)"
+homepage = "https://github.com/OxideAV/oxideav-speex"
+readme = "README.md"
+keywords = ["multimedia", "audio", "speex", "voice", "codec"]
+categories = ["multimedia::encoding", "multimedia::audio"]
+license = "MIT"
+repository = "https://github.com/OxideAV/oxideav-speex"
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+
+[lib]
+name = "oxideav_speex"
+path = "src/lib.rs"
+
+[dependencies.oxideav-core]
+version = "0.1"
