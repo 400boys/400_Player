@@ -1,7 +1,10 @@
-# 400_Player — Third-Party Notices & Credits
+# 400 Media Player — Third-Party Notices & Credits
 
-400_Player (`media_player_400`) est distribué sous double licence **MIT OR Apache-2.0**.
-C'est une création autonome en pur Rust inspirée ergonomiquement de VLC media player : il **ne contient aucune ligne de code issue de VLC ni de FFmpeg** et ne dépend d'aucune bibliothèque C/C++ multimédia externe. `#![forbid(unsafe_code)]` est activé sur les trois crates principaux (`media_player_400-core`, `media_player_400-engine` et `media_player_400`), tandis que `media_player_400-av1` confine l'unique usage d'`unsafe` du projet au wrapper sûr autour de l'API de type C de `rav1d` (`default-features = false`, sans assembleur ni toolchain C).
+400 Media Player est distribué sous double licence **MIT OR Apache-2.0**.
+400 Media Player est une création **100 % autonome en pur Rust**, inspirée ergonomiquement de VLC media player, mais **ne contient aucune ligne de code issue de VLC ni de FFmpeg (`libav*`)** et ne dépend d'aucune bibliothèque C/C++ multimédia externe.
+« VLC » est une marque déposée de VideoLAN ; 400 Media Player n'est pas affilié à VideoLAN.
+
+Les trois crates applicatifs (`400_media_player-core`, `400_media_player-engine`, `400_media_player`) appliquent `#![forbid(unsafe_code)]` ; l'unique frontière `unsafe` du workspace réside dans le wrapper `400_media_player-av1` (API C-style de `rav1d`), en complément du code `unsafe` interne à certains crates décodeurs tiers (`rav1d`, `rff-codec-h264`, `rust_h264`, `oxideav-*`).
 
 ## 1. Polices de caractères (embarquées dans `assets/fonts/`)
 
@@ -9,14 +12,12 @@ C'est une création autonome en pur Rust inspirée ergonomiquement de VLC media 
 - **JetBrains Mono** (`JetBrainsMono-Medium.ttf`) — JetBrains s.r.o. (SIL OFL 1.1, `assets/fonts/LICENSE-JetBrainsMono-OFL.txt`)
 - **Phosphor Icons** (`Phosphor-regular.ttf`, `Phosphor-fill.ttf`, `Phosphor-bold.ttf`) — Helena Zhang & Tobias Fried (MIT, `assets/fonts/LICENSE-Phosphor-MIT.txt`)
 
-## 2. Bibliothèques et décodeurs Rust (`crates.io` & crates locaux)
+## 2. Bibliothèques Rust (crates.io & correctifs locaux documentés dans `PATCHES.md`)
 
-- **Interface & Rendu GPU** : `egui` & `eframe` 0.37 (MIT OR Apache-2.0), `wgpu` 30 (MIT OR Apache-2.0), `bytemuck` (Zlib OR Apache-2.0 OR MIT), `pollster` (Apache-2.0 OR MIT), `rfd` (MIT)
-- **Décodeurs multimédias 100 % Rust** :
-  - `remade_ffmpeg_rs` (`rff-core`, `rff-codec`, `rff-format`, `rff-codec-h264`, `rff-codec-hevc`, `rff-codec-vp9`, `rff-codec-aac`, `rff-codec-mp3`, `rff-codec-opus`, `rff-codec-vorbis`, `rff-codec-flac`, `rff-codec-alac` — Apache-2.0)
-  - `oxideav` (`oxideav-core`, `oxideav-ac3`, `oxideav-dts`, `oxideav-tta`, `oxideav-wavpack`, `oxideav-opus`, `oxideav-vorbis`, `oxideav-mp1`, `oxideav-mp2`, `oxideav-mp3`, `oxideav-mpeg12video`, `oxideav-mpeg4video`, `oxideav-prores`, `oxideav-ffv1`, `oxideav-huffyuv`, `oxideav-utvideo`, `oxideav-cinepak`, `oxideav-h263`, `oxideav-msmpeg4`, `oxideav-ogg` — MIT), ainsi que les crates vendored `[patch.crates-io]` `oxideav-aac` (MIT) et `oxideav-speex` (MIT, avec correctifs locaux documentés dans `crates/oxideav-speex/PATCHES.md`)
-  - `rust_h264` (MIT OR Apache-2.0, vendored dans `crates/rust_h264`) et `rust_h265` (MIT OR Apache-2.0)
-  - `rav1d` 1.1 (BSD-2-Clause, encapsulé par `media_player_400-av1`)
-  - `vp8-decoder` ((MIT OR Apache-2.0) AND BSD-3-Clause)
-- **Audio, Image & DSP** : `cpal` (Apache-2.0), `rtrb` (MIT OR Apache-2.0), `realfft` (MIT), `rustfft` & `num-complex` (MIT OR Apache-2.0), `image` & `gif` (MIT OR Apache-2.0)
-- **Sous-titres, Texte & Système** : `chardetng` (Apache-2.0 OR MIT), `encoding_rs` ((Apache-2.0 OR MIT) AND BSD-3-Clause), `zbus` (MIT), `keepawake` (MIT), `natord` (MIT), `fastrand` (Apache-2.0 OR MIT), `clap`, `dirs`, `serde`, `serde_json`, `parking_lot`, `crossbeam-channel`, `anyhow`, `thiserror`, `sys-locale` (MIT OR Apache-2.0), `tracing` & `tracing-subscriber` (MIT)
+- **Interface & Rendu GPU** : `egui` & `eframe` (MIT OR Apache-2.0), `wgpu` (MIT OR Apache-2.0), `bytemuck` (Zlib OR Apache-2.0 OR MIT), `rfd` (MIT), `pollster` (Apache-2.0 OR MIT)
+- **Décodeurs multimédia 100 % Rust (0 FFmpeg)** :
+  - `rff-core`, `rff-codec`, `rff-format`, `rff-codec-{h264,hevc,vp9,aac,mp3,opus,vorbis,flac,alac}` (*remade_ffmpeg_rs*)
+  - `rav1d` (portage Rust de `dav1d`, BSD-2-Clause) via `400_media_player-av1`
+  - `vp8-decoder`, `rust_h264`, `rust_h265`, `oxideav-{core,ac3,dts,tta,wavpack,speex,aac,opus,vorbis,mp1,mp2,mp3,mpeg12video,mpeg4video,prores,ffv1,huffyuv,utvideo,cinepak,h263,msmpeg4}`
+- **Audio, Image & DSP** : `cpal` (Apache-2.0), `rtrb` (MIT OR Apache-2.0), `realfft` & `rustfft` (MIT OR Apache-2.0), `image` (MIT OR Apache-2.0), `gif` (MIT OR Apache-2.0)
+- **Sous-titres, Texte & Système** : `chardetng` (Apache-2.0 OR MIT), `encoding_rs` (Apache-2.0 OR MIT), `natord` (MIT), `fastrand` (Apache-2.0 OR MIT), `dirs` (MIT OR Apache-2.0), `sys-locale` (MIT OR Apache-2.0), `zbus` (MIT, Linux), `keepawake` (MIT), `clap`, `serde`, `serde_json`, `parking_lot`, `crossbeam-channel`, `tracing`, `tracing-subscriber`, `anyhow`, `thiserror` (MIT OR Apache-2.0)

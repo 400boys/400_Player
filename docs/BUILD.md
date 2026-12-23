@@ -1,8 +1,8 @@
-# 400_Player — Guide de Compilation (100 % Autonome, 0 FFmpeg)
+# 400 Media Player — Guide de Compilation (100 % Autonome, 0 FFmpeg)
 
 ## 1. Prérequis
-- **Rust** : chaîne `stable` (`1.95.0` ou plus récent, requis par `oxideav-speex`, édition 2024 — configurée via `rust-toolchain.toml`).
-- **Aucune dépendance à FFmpeg (`libav*`) ni `libclang`** : l'espace de travail (4 crates membres) compile en pur Rust. `#![forbid(unsafe_code)]` est actif sur `media_player_400-core`, `media_player_400-engine` et `media_player_400` ; seul `media_player_400-av1` isole l'appel à `rav1d` (sans assembleur ni toolchain C).
+- **Rust** : `1.100.1` ou plus récent (`rust-toolchain.toml`, édition 2024).
+- **Aucune dépendance à FFmpeg (`libav*`) ni `libclang`** : 400 Media Player compile 100 % en pur Rust (0 DLL multimédia externe).
 
 ### Ubuntu / Debian
 ```bash
@@ -12,17 +12,22 @@ sudo apt-get install -y build-essential pkg-config libasound2-dev \
   libvulkan1 mesa-vulkan-drivers
 ```
 
-### Windows (MSVC)
-- Chaîne Rust `stable` (`x86_64-pc-windows-msvc`) + Visual Studio Build Tools (« Développement Desktop en C++ » / MSVC linker).
-- Script d'archive portable : `packaging\windows\build-windows.ps1`.
+### Windows
+- Toolchain Rust `x86_64-pc-windows-msvc` (Visual Studio Build Tools, `rc.exe`) ou `x86_64-pc-windows-gnu` (MinGW64/WinLibs avec `windres.exe`, `dlltool.exe` et `nasm.exe` dans `PATH`).
+- **Icône & métadonnées PE** : intégrées automatiquement par `crates/400_media_player/build.rs` sans crate externe.
+- **Portable `.exe` + `.zip`** : `packaging/windows/build-windows.ps1` ou `build-windows.bat`.
+- **Installateur Windows x64 `.msi`** (contrat de licence RTF, menu contextuel Explorateur sur fichiers et dossiers, associations « Ouvrir avec », raccourcis) : nécessite **WiX Toolset v3.11+** :
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windows\build-msi.ps1 -Rebuild
+```
+Le package généré se trouve dans `dist-windows\400 Media Player-<version>-x64.msi`.
 
 ## 2. Compilation et Tests
 ```bash
-cargo build --profile fast --locked     # optimisé sans LTO : rapide pour itérer
-cargo build --release --locked          # optimisé (`opt-level = 3`), binaire target/release/media_player_400
+cargo build --release --locked
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
+CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked -- --test-threads=1
 ```
 
-> Les binaires `ffmpeg` et `ffprobe` ne sont utilisés que par les suites de tests du moteur (`playback.rs` et `real_media.rs`) pour générer des médias et des références : le binaire final n'en dépend pas, et ces tests s'ignorent si les outils manquent (`REAL_MEDIA_REQUIRED=1` pour exiger leur présence).
+Le binaire produit se trouve dans `target/release/media_player_400` (`target\release\media_player_400.exe` sur Windows).

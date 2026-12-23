@@ -7,10 +7,11 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_BUILD_WARNINGS: deny
 
 jobs:
-  check:
-    name: Format, Clippy & Tests (100% Standalone Rust)
+  linux:
+    name: Linux — Format, Clippy & Tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -30,10 +31,10 @@ jobs:
             libvulkan1 \
             mesa-vulkan-drivers
 
-      - name: Install Rust toolchain (stable)
+      - name: Install Rust toolchain (1.100.1)
         uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "stable"
+          toolchain: "1.100.1"
           components: rustfmt, clippy
 
       - name: Rust Cache
@@ -41,6 +42,27 @@ jobs:
 
       - name: Check formatting
         run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run unit and integration tests
+        run: cargo test --workspace --locked -- --test-threads=1
+
+  windows:
+    name: Windows — Clippy & Tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (1.100.1)
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.1"
+          components: clippy
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
 
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings

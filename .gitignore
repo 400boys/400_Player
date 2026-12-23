@@ -1,5 +1,6 @@
 # === Rust / Cargo ===
 /target/
+/dist-windows/
 **/*.rs.bk
 # Cargo.lock est versionné (application binaire)
 *.d
@@ -37,3 +38,4 @@ Desktop.ini
 # === Package caches ===
 *.tar.gz
 *.zip
+*.msi
