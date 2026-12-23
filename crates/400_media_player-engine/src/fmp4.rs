@@ -49,7 +49,7 @@ fn boxes(b: &[u8]) -> Vec<([u8; 4], &[u8])> {
             1 => (16, be64(b, at + 8).map_or(0, |v| v.min(usize::MAX as u64) as usize)),
             n => (8, n),
         };
-        if len < head || at + len > b.len() {
+        if len < head || len > b.len() - at {
             break;
         }
         out.push((kind, &b[at + head..at + len]));
@@ -68,7 +68,8 @@ pub(crate) fn parse_mvex(mvex: &[u8]) -> Vec<(u32, Defaults)> {
 }
 
 /// Appends the samples of one `moof` (`body`, whose box starts at `moof_pos` in the file) to `out`.
-pub(crate) fn read_fragment(moof_pos: u64, body: &[u8], tracks: &mut [FragTrack], out: &mut Vec<PacketEntry>) {
+pub(crate) fn read_fragment(moof_pos: u64, body: &[u8], file_len: u64, tracks: &mut [FragTrack], out: &mut Vec<PacketEntry>) {
+    const MAX_IMPLICIT_SAMPLES: usize = 1 << 20;
     let mut implicit_base = moof_pos;
     for (kind, traf) in boxes(body) {
         if &kind != b"traf" {
@@ -125,8 +126,15 @@ pub(crate) fn read_fragment(moof_pos: u64, body: &[u8], tracks: &mut [FragTrack]
                 None
             };
             let per_sample = [0x100, 0x200, 0x400, 0x800].iter().filter(|&&f| tflags & f != 0).count() * 4;
-            // A corrupt count cannot ask for more samples than the box holds (when it lists anything per sample).
-            let count = if let Some(cap) = trun.len().saturating_sub(at).checked_div(per_sample) { (count as usize).min(cap) } else { (count as usize).min(1 << 22) };
+            // A corrupt count cannot ask for more samples than the box (or remaining file) holds.
+            let count = trun.len().saturating_sub(at).checked_div(per_sample).map_or_else(
+                || {
+                    let def_sz = default_size.unwrap_or(track.defaults.size);
+                    let max_by_file = if def_sz > 0 { file_len.saturating_sub(cursor) / u64::from(def_sz) } else { 0 };
+                    (count as usize).min(max_by_file.min(MAX_IMPLICIT_SAMPLES as u64) as usize)
+                },
+                |max| (count as usize).min(max),
+            );
             for i in 0..count {
                 let mut next = |present: bool| -> Option<u32> {
                     if !present {
@@ -143,11 +151,13 @@ pub(crate) fn read_fragment(moof_pos: u64, body: &[u8], tracks: &mut [FragTrack]
                 let sample_flags = if i == 0 { first_flags.or(sflags) } else { sflags }.or(default_flags).unwrap_or(track.defaults.flags);
                 // A sample that depends on others is not a place to start from; audio is all key frames.
                 let key = !track.video || sample_flags & 0x0001_0000 == 0;
-                if size > 0 {
-                    out.push(PacketEntry::slice(track.stream, Some(dts + cto + track.shift), Some(dts + track.shift), i64::from(duration), key, cursor, size));
+                if size > 0 && cursor < file_len {
+                    let pts = dts.saturating_add(cto).saturating_add(track.shift);
+                    let dts_shifted = dts.saturating_add(track.shift);
+                    out.push(PacketEntry::slice(track.stream, Some(pts), Some(dts_shifted), i64::from(duration), key, cursor, size));
                 }
-                cursor += u64::from(size);
-                dts += i64::from(duration);
+                cursor = cursor.saturating_add(u64::from(size));
+                dts = dts.saturating_add(i64::from(duration));
             }
         }
         track.next_dts = dts;
@@ -192,7 +202,7 @@ mod tests {
         let moof = bx(b"moof", &[bx(b"mfhd", &[0; 8]), traf].concat());
         let mut tracks = [track(1, 0, true)];
         let mut out = Vec::new();
-        read_fragment(5000, &moof[8..], &mut tracks, &mut out);
+        read_fragment(5000, &moof[8..], 100_000, &mut tracks, &mut out);
         assert_eq!(out.len(), 3);
         let at = |i: usize| match out[i].payload {
             crate::container::PacketPayload::Slice { offset, size } => (offset, size),
@@ -218,7 +228,7 @@ mod tests {
         t.defaults.flags = 0x0001_0000; // non-sync by default
         let mut tracks = [t];
         let mut out = Vec::new();
-        read_fragment(0, &bx(b"moof", &traf)[8..], &mut tracks, &mut out);
+        read_fragment(0, &bx(b"moof", &traf)[8..], 100_000, &mut tracks, &mut out);
         assert_eq!(out.len(), 4);
         assert_eq!(out.iter().map(|e| e.dts.unwrap()).collect::<Vec<_>>(), [5, 1029, 2053, 3077]);
         assert_eq!(out.iter().map(|e| e.is_key).collect::<Vec<_>>(), [true, false, false, false]);
@@ -235,7 +245,7 @@ mod tests {
         let moof = bx(b"moof", &[mk(1, 2), mk(2, 3)].concat());
         let mut tracks = [track(1, 0, false), track(2, 1, false)];
         let mut out = Vec::new();
-        read_fragment(1000, &moof[8..], &mut tracks, &mut out);
+        read_fragment(1000, &moof[8..], 100_000, &mut tracks, &mut out);
         let offsets: Vec<u64> = out
             .iter()
             .map(|e| match e.payload {
@@ -254,8 +264,25 @@ mod tests {
         let moof = bx(b"moof", &bx(b"traf", &[tfhd, trun].concat()));
         let mut tracks = [track(1, 0, true)];
         let mut out = Vec::new();
-        read_fragment(0, &moof[8..], &mut tracks, &mut out);
+        read_fragment(0, &moof[8..], 100_000, &mut tracks, &mut out);
         assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn oversized_64bit_box_and_implicit_trun_past_eof_do_not_panic_or_oom() {
+        // 64-bit box header with u64::MAX size must terminate cleanly without `at + len` overflow.
+        let mut huge_box = vec![0, 0, 0, 1, b't', b'r', b'a', b'f'];
+        huge_box.extend_from_slice(&u64::MAX.to_be_bytes());
+        assert!(boxes(&huge_box).is_empty());
+
+        // Implicit trun (no per-sample fields) claiming u32::MAX samples on a 500-byte file must stay bounded.
+        let tfhd = full(b"tfhd", 0, 0x20000 | 0x8 | 0x10, &words(&[1, 40, 100]));
+        let trun = full(b"trun", 0, 0, &words(&[u32::MAX]));
+        let moof = bx(b"moof", &bx(b"traf", &[tfhd, trun].concat()));
+        let mut tracks = [track(1, 0, true)];
+        let mut out = Vec::new();
+        read_fragment(0, &moof[8..], 500, &mut tracks, &mut out);
+        assert_eq!(out.len(), 5);
     }
 
     #[test]

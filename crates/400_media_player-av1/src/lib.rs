@@ -223,9 +223,11 @@ impl Drop for Decoder {
 
 /// Copies the planes of a picture into tightly packed buffers.
 fn copy_picture(p: &Dav1dPicture) -> Option<Picture> {
+    const MAX_AV1_DIM: u32 = 16_384;
+    const MAX_AV1_PIXELS: u64 = 67_108_864;
     let (width, height) = (u32::try_from(p.p.w).ok()?, u32::try_from(p.p.h).ok()?);
     let bit_depth = u8::try_from(p.p.bpc).ok()?;
-    if width == 0 || height == 0 || !matches!(bit_depth, 8 | 10 | 12) {
+    if width == 0 || height == 0 || width > MAX_AV1_DIM || height > MAX_AV1_DIM || u64::from(width) * u64::from(height) > MAX_AV1_PIXELS || !matches!(bit_depth, 8 | 10 | 12) {
         return None;
     }
     let layout = match p.p.layout {
@@ -249,20 +251,26 @@ fn copy_picture(p: &Dav1dPicture) -> Option<Picture> {
     let sizes = [(width as usize, height as usize), (cw as usize, ch as usize), (cw as usize, ch as usize)];
     for (i, &(w, h)) in sizes.iter().enumerate() {
         let stride_index = usize::from(i > 0);
-        let row_bytes = w * bps;
+        let row_bytes = w.checked_mul(bps)?;
+        let total_bytes = row_bytes.checked_mul(h)?;
         if i > 0 && layout == Layout::I400 {
             // The neutral chroma value: the middle of the range.
             let mid = 1u16 << (bit_depth - 1);
-            out.planes[i] = if bps == 1 { vec![mid as u8; row_bytes * h] } else { std::iter::repeat_n(mid.to_le_bytes(), w * h).flatten().collect() };
+            out.planes[i] = if bps == 1 { vec![mid as u8; total_bytes] } else { std::iter::repeat_n(mid.to_le_bytes(), w * h).flatten().collect() };
             continue;
         }
         let base = p.data[i]?.as_ptr().cast::<u8>().cast_const();
         let stride = p.stride[stride_index];
-        let mut plane = Vec::with_capacity(row_bytes * h);
+        if stride.unsigned_abs() < row_bytes {
+            return None;
+        }
+        let mut plane = Vec::with_capacity(total_bytes);
         for row in 0..h {
-            // SAFETY: dav1d allocates every plane with `stride` bytes per row for `h` rows (`stride >= w * bps`),
-            // and the picture stays alive until it is unreferenced by the caller.
-            let line = unsafe { std::slice::from_raw_parts(base.offset(row as isize * stride), row_bytes) };
+            let offset = isize::try_from(row).ok()?.checked_mul(stride)?;
+            // SAFETY: dav1d allocates every plane with `|stride| >= row_bytes` bytes per row for `h` rows,
+            // `offset` is verified not to overflow `isize`, and the picture stays alive until it is
+            // unreferenced by the caller.
+            let line = unsafe { std::slice::from_raw_parts(base.offset(offset), row_bytes) };
             plane.extend_from_slice(line);
         }
         out.planes[i] = plane;

@@ -45,13 +45,14 @@ impl EmbeddedSubs {
     /// Decodes one packet of the track. `start_offset` is the container's start time.
     pub fn feed(&mut self, pkt: &MediaPacket, start_offset: f64) {
         let Some(sub) = self.decoder.decode(pkt) else { return };
-        let base = pkt.pts().or(pkt.dts()).map(|p| p as f64 * self.time_base).unwrap_or(0.0) - start_offset;
-        let start = base + f64::from(sub.start_ms) / 1000.0;
+        let base = pkt.pts().or(pkt.dts()).map_or(0.0, |p| p as f64 * self.time_base - start_offset);
+        let start = (base + f64::from(sub.start_ms) / 1000.0).max(0.0);
         let pkt_dur = (pkt.duration() > 0).then(|| pkt.duration() as f64 * self.time_base);
-        let end = match sub.end_ms {
+        let raw_end = match sub.end_ms {
             0 | u32::MAX => start + pkt_dur.unwrap_or(FALLBACK_DURATION),
             e => base + f64::from(e) / 1000.0,
         };
+        let end = raw_end.max(start + 0.05);
 
         if sub.is_clear || sub.rects.is_empty() {
             self.track.lock().close_bitmaps_at(start);
@@ -80,11 +81,53 @@ impl EmbeddedSubs {
             if !bitmaps.is_empty() {
                 let bmp_end = match sub.end_ms {
                     0 | u32::MAX => start + pkt_dur.unwrap_or(FALLBACK_BITMAP_DURATION),
-                    e => base + f64::from(e) / 1000.0,
+                    e => (base + f64::from(e) / 1000.0).max(start + 0.05),
                 };
                 track.close_bitmaps_at(start);
                 track.push(Cue::from_bitmaps(start, bmp_end, bitmaps));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::container::{MediaKind, MediaReader, StreamDesc};
+
+    fn sub_container(codec: &str) -> ContainerInput {
+        let stream = StreamDesc { index: 0, kind: MediaKind::Subtitle, codec: codec.into(), time_base: (1, 1000), is_text_sub: true, ..Default::default() };
+        ContainerInput {
+            format_name: "matroska".into(),
+            duration: Some(60.0),
+            start_time: 0.0,
+            bit_rate: None,
+            size_bytes: None,
+            seekable: true,
+            streams: vec![stream],
+            metadata: Vec::new(),
+            chapters: Vec::new(),
+            cover_art_bytes: None,
+            entries: Vec::new(),
+            cursor: 0,
+            reader: MediaReader::from_vec(Vec::new()),
+            mkv_state: None,
+            program_stream_seek: false,
+        }
+    }
+
+    #[test]
+    fn clamps_negative_start_and_zero_duration_cues() {
+        let input = sub_container("subrip");
+        let track = Arc::new(Mutex::new(SubtitleTrack::default()));
+        let mut subs = EmbeddedSubs::open(&input, 0, Some((1920, 1080)), track.clone()).unwrap();
+        // Packet with missing timestamps and zero duration must still produce a valid visible cue at t=0.
+        let pkt = MediaPacket::from_vec(0, None, None, 0, true, b"Hello world".to_vec());
+        subs.feed(&pkt, 5.0);
+        let g = track.lock();
+        assert_eq!(g.len(), 1);
+        let active = g.active_at(0.1);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].plain_text(), "Hello world");
     }
 }

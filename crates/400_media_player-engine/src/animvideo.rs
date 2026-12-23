@@ -33,7 +33,12 @@ impl AnimDecoder {
     }
 
     pub(crate) fn open(stream: &StreamDesc) -> Result<Self, String> {
+        const MAX_ANIM_DIM: usize = 8192;
+        const MAX_ANIM_PIXELS: usize = 32_000_000;
         let (w, h) = (stream.width as usize, stream.height as usize);
+        if w == 0 || h == 0 || w > MAX_ANIM_DIM || h > MAX_ANIM_DIM || w.checked_mul(h).is_none_or(|px| px > MAX_ANIM_PIXELS) {
+            return Err(format!("animation picture dimensions {w}x{h} are out of range"));
+        }
         let kind = match stream.codec.as_str() {
             "qtrle" => match stream.bits_per_sample {
                 16 | 24 | 32 => Kind::Qtrle(stream.bits_per_sample),
@@ -290,5 +295,8 @@ mod tests {
         assert!(AnimDecoder::open(&stream("qtrle", 4, 4, 8)).is_err());
         assert!(AnimDecoder::open(&stream("msvc", 4, 4, 8)).is_err());
         assert!(AnimDecoder::open(&stream("msvc", 6, 4, 16)).is_err());
+        assert!(AnimDecoder::open(&stream("qtrle", 0, 4, 24)).is_err());
+        assert!(AnimDecoder::open(&stream("qtrle", 65_535, 65_535, 24)).is_err());
+        assert!(AnimDecoder::open(&stream("msvc", 16_384, 16_384, 16)).is_err());
     }
 }

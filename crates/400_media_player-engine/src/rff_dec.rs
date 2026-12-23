@@ -101,13 +101,15 @@ fn is_length_prefixed(data: &[u8], nal_len: usize) -> bool {
     }
     let mut i = 0;
     while i < data.len() {
-        let Some(head) = data.get(i..i + nal_len) else { return false };
+        let Some(next_i) = i.checked_add(nal_len) else { return false };
+        let Some(head) = data.get(i..next_i) else { return false };
         let len = head.iter().fold(0usize, |a, &b| (a << 8) | usize::from(b));
-        i += nal_len;
-        if len == 0 || i + len > data.len() {
+        i = next_i;
+        let Some(end) = i.checked_add(len) else { return false };
+        if len == 0 || end > data.len() {
             return false;
         }
-        i += len;
+        i = end;
     }
     true
 }
@@ -210,7 +212,7 @@ fn vorbis_headers(extra: &[u8]) -> Vec<u8> {
             loop {
                 let Some(&b) = extra.get(i) else { return Vec::new() };
                 i += 1;
-                n += usize::from(b);
+                n = n.saturating_add(usize::from(b));
                 if b != 255 {
                     break;
                 }
@@ -218,7 +220,9 @@ fn vorbis_headers(extra: &[u8]) -> Vec<u8> {
             *l = n;
         }
         let (a, b) = (lens[0], lens[1]);
-        if let (Some(ident), Some(comment), Some(setup)) = (extra.get(i..i + a), extra.get(i + a..i + a + b), extra.get(i + a + b..))
+        let Some(end_a) = i.checked_add(a) else { return Vec::new() };
+        let Some(end_b) = end_a.checked_add(b) else { return Vec::new() };
+        if let (Some(ident), Some(comment), Some(setup)) = (extra.get(i..end_a), extra.get(end_a..end_b), extra.get(end_b..))
             && ident.starts_with(b"\x01vorbis")
             && comment.starts_with(b"\x03vorbis")
             && setup.starts_with(b"\x05vorbis")
@@ -230,7 +234,9 @@ fn vorbis_headers(extra: &[u8]) -> Vec<u8> {
     // Already `u32`-LE length-prefixed.
     if extra.len() > 12 {
         let n = u32::from_le_bytes([extra[0], extra[1], extra[2], extra[3]]) as usize;
-        if extra.get(4..4 + n).is_some_and(|h| h.starts_with(b"\x01vorbis")) {
+        if let Some(end) = 4usize.checked_add(n)
+            && extra.get(4..end).is_some_and(|h| h.starts_with(b"\x01vorbis"))
+        {
             return extra.to_vec();
         }
     }
@@ -342,13 +348,12 @@ fn video_to_raw(stream: &StreamDesc, vf: VideoFrame) -> Option<RawVideoFrame> {
         return None;
     }
     let mut buffers = Vec::with_capacity(dims.len());
-    for (i, (pw, ph)) in dims.into_iter().enumerate() {
-        let stride = vf.strides[i];
+    for ((plane, stride), (pw, ph)) in vf.planes.into_iter().zip(vf.strides).zip(dims) {
         // A plane shorter than its geometry would panic later in the renderer: refuse the frame.
-        if vf.planes[i].len() < stride.checked_mul(ph as usize)? {
+        if plane.len() < stride.checked_mul(ph as usize)? {
             return None;
         }
-        buffers.push((vf.planes[i].clone(), stride, pw, ph));
+        buffers.push((plane, stride, pw, ph));
     }
     let mut frame = RawVideoFrame::from_planar_buffers(format, vf.width, vf.height, buffers);
     frame.set_pts(vf.pts);
@@ -419,7 +424,7 @@ impl AudioClock {
                 frame.pts = self.anchor.map(|a| {
                     let ticks = (u128::from(self.done) * tb.den.max(1) as u128 + u128::from(frame.sample_rate.max(1)) * tb.num.max(1) as u128 / 2)
                         / (u128::from(frame.sample_rate.max(1)) * tb.num.max(1) as u128);
-                    a + ticks as i64
+                    a.saturating_add(ticks.min(i64::MAX as u128) as i64)
                 });
             }
         }
@@ -455,10 +460,11 @@ impl RffAudio {
     pub fn send(&mut self, stream: &StreamDesc, pkt: &MediaPacket, out: &mut Vec<RawAudioFrame>) -> Result<()> {
         let base = self.setup.packet(pkt);
         self.clock.seed(base.pts);
-        // AAC in ADTS (MPEG-TS, `.aac`) may carry several frames per packet: rff decodes one frame per
-        // packet, so they are fed one by one, each with its own timestamp.
+        // AAC in ADTS (MPEG-TS, `.aac`) has no AudioSpecificConfig extradata and may carry several frames
+        // per packet: rff decodes one frame per packet, so split them only when extradata is absent.
         let mut packets = Vec::new();
-        if self.setup.id == CodecId::Aac && (self.carry.len() > 1 || base.data.starts_with(&[0xFF, 0xF0][..1]) && base.data.get(1).is_some_and(|b| b & 0xF0 == 0xF0)) {
+        let is_adts_stream = self.setup.id == CodecId::Aac && self.setup.params.extradata.is_empty();
+        if is_adts_stream && (self.carry.len() > 1 || (base.data.first() == Some(&0xFF) && base.data.get(1).is_some_and(|b| b & 0xF0 == 0xF0))) {
             let mut data = std::mem::take(&mut self.carry);
             data.extend_from_slice(&base.data);
             let (frames, rest) = split_adts(&data);
@@ -473,7 +479,7 @@ impl RffAudio {
                 elapsed += 1024;
                 packets.push(p);
             }
-            self.carry = rest.to_vec();
+            self.carry = if rest.len() <= (16 << 10) { rest.to_vec() } else { Vec::new() };
         }
         if packets.is_empty() {
             packets.push(base);
@@ -526,24 +532,29 @@ fn audio_to_raw(af: &AudioFrame) -> Option<RawAudioFrame> {
     if n == 0 {
         return None;
     }
-    let mut samples = vec![0.0_f32; n * ch];
+    let total = n.checked_mul(ch)?;
     let bps = af.format.bytes_per_sample();
     match af.format {
         SampleFormat::F32Planar => {
-            if af.planes.len() < ch || af.planes.iter().take(ch).any(|p| p.len() < n * 4) {
+            let need = n.checked_mul(4)?;
+            if af.planes.len() < ch || af.planes.iter().take(ch).any(|p| p.len() < need) {
                 return None;
             }
+            let mut samples = vec![0.0_f32; total];
             for (c, plane) in af.planes.iter().take(ch).enumerate() {
                 for (i, b) in plane.as_chunks::<4>().0.iter().take(n).enumerate() {
                     samples[i * ch + c] = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
                 }
             }
+            Some(RawAudioFrame { samples, channels: af.channels.max(1), sample_rate: af.sample_rate, pts: af.pts })
         }
         fmt => {
+            let need = total.checked_mul(bps)?;
             let plane = af.planes.first()?;
-            if plane.len() < n * ch * bps {
+            if bps == 0 || plane.len() < need {
                 return None;
             }
+            let mut samples = vec![0.0_f32; total];
             for (dst, b) in samples.iter_mut().zip(plane.chunks_exact(bps)) {
                 *dst = match fmt {
                     SampleFormat::F32 => f32::from_le_bytes([b[0], b[1], b[2], b[3]]),
@@ -556,9 +567,9 @@ fn audio_to_raw(af: &AudioFrame) -> Option<RawAudioFrame> {
                     _ => return None,
                 };
             }
+            Some(RawAudioFrame { samples, channels: af.channels.max(1), sample_rate: af.sample_rate, pts: af.pts })
         }
     }
-    Some(RawAudioFrame { samples, channels: af.channels.max(1), sample_rate: af.sample_rate, pts: af.pts })
 }
 
 #[cfg(test)]

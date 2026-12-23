@@ -96,7 +96,7 @@ fn nal_units(data: &[u8]) -> Vec<&[u8]> {
         while p + 4 <= data.len() {
             let n = u32::from_be_bytes([data[p], data[p + 1], data[p + 2], data[p + 3]]) as usize;
             p += 4;
-            if n == 0 || p + n > data.len() {
+            if n == 0 || n > data.len() - p {
                 break;
             }
             out.push(&data[p..p + n]);
@@ -119,10 +119,10 @@ fn vui_aspect(b: &mut Bits) -> Option<(i32, i32)> {
 }
 
 fn scaling_list(b: &mut Bits, size: usize) -> Option<()> {
-    let (mut last, mut next) = (8i32, 8i32);
+    let (mut last, mut next) = (8i64, 8i64);
     for _ in 0..size {
         if next != 0 {
-            next = (last + b.se()? + 256).rem_euclid(256);
+            next = (last + i64::from(b.se()?)).rem_euclid(256);
         }
         if next != 0 {
             last = next;
@@ -163,7 +163,11 @@ fn h264_sps_sar(nal: &[u8]) -> Option<(i32, i32)> {
             b.bit()?;
             b.se()?;
             b.se()?;
-            for _ in 0..b.ue()? {
+            let cycle = b.ue()?;
+            if cycle > 255 {
+                return None;
+            }
+            for _ in 0..cycle {
                 b.se()?;
             }
         }
@@ -231,7 +235,10 @@ fn hevc_sps_sar(nal: &[u8]) -> Option<(i32, i32)> {
     }
     b.ue()?;
     b.ue()?;
-    let log2_max_poc_lsb = b.ue()? + 4;
+    let log2_max_poc_lsb = b.ue()?.checked_add(4)?;
+    if log2_max_poc_lsb > 16 {
+        return None;
+    }
     let first = if b.bit()? == 1 { 0 } else { max_sub_layers_minus1 };
     for _ in first..=max_sub_layers_minus1 {
         b.ue()?;
@@ -269,6 +276,9 @@ fn hevc_sps_sar(nal: &[u8]) -> Option<(i32, i32)> {
         b.bit()?;
     }
     let num_sets = b.ue()?;
+    if num_sets > 64 {
+        return None;
+    }
     let mut delta_pocs: Vec<u32> = Vec::new();
     for idx in 0..num_sets {
         let inter = idx != 0 && b.bit()? == 1;
@@ -300,7 +310,11 @@ fn hevc_sps_sar(nal: &[u8]) -> Option<(i32, i32)> {
         }
     }
     if b.bit()? == 1 {
-        for _ in 0..b.ue()? {
+        let lt_count = b.ue()?;
+        if lt_count > 32 {
+            return None;
+        }
+        for _ in 0..lt_count {
             b.skip(log2_max_poc_lsb as usize + 1)?;
         }
     }

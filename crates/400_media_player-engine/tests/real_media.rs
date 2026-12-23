@@ -412,13 +412,10 @@ fn cases() -> Vec<Case> {
         case("ogg_speex_nb_stereo", "ogg_speex_nb_stereo.spx", NONE, SPX_NB_STEREO, Exact, Snr(37.0), Pass),
         case("ogg_speex_wb_mono", "ogg_speex_wb_mono.spx", NONE, SPX_WB_MONO, Exact, Snr(40.0), Pass),
         case("ogg_speex_uwb_mono", "ogg_speex_uwb_mono.spx", NONE, SPX_UWB_MONO, Exact, Snr(40.0), Pass),
-        case("ogg_speex_wb_q10", "ogg_speex_wb_q10.spx", NONE, SPX_WB_Q10, Exact, Snr(38.0), Pass),
+        case("ogg_speex_wb_q10", "ogg_speex_wb_q10.spx", NONE, SPX_WB_Q10, Exact, Snr(44.0), Pass),
         case("ogg_speex_nb_q2", "ogg_speex_nb_q2.spx", NONE, SPX_NB_Q2, Exact, Snr(37.0), Pass),
         case("ogg_speex_fpp4", "ogg_speex_fpp4.spx", NONE, SPX_FPP4, Exact, Snr(40.0), Pass),
-        // DTX (`nb=0`) emits libspeex-compatible comfort noise (~0.035 RMS), whereas FFmpeg's built-in
-        // `speex` decoder outputs silence on `nb=0`; that alone caps whole-file SNR at ~27 dB here
-        // (active segments match at 49-71 dB).
-        case("ogg_speex_vbr_dtx", "ogg_speex_vbr_dtx.spx", NONE, SPX_VBR_DTX, Exact, Snr(24.0), Pass),
+        case("ogg_speex_vbr_dtx", "ogg_speex_vbr_dtx.spx", NONE, SPX_VBR_DTX, Exact, Snr(32.0), Pass),
         case("mp4_h264_opus", "mp4_h264_opus.mp4", X264, OPUS, Exact, Snr(45.0), Pass),
         case("mp4_vp9_opus", "mp4_vp9_opus.mp4", VP9, OPUS, Exact, Snr(45.0), Pass),
         case("flv_h264_mp3", "flv_h264_mp3.flv", X264, MP3, Exact, Snr(55.0), Pass),
@@ -706,20 +703,14 @@ struct RefAudio {
 }
 
 fn reference_audio(path: &Path) -> Result<Option<RefAudio>, String> {
-    let kv = probe_kv(path, "a:0", "stream=codec_name,sample_rate,channels")?;
+    let kv = probe_kv(path, "a:0", "stream=sample_rate,channels")?;
     if kv.is_empty() {
         return Ok(None);
     }
-    let codec = kv.get("codec_name").map(String::as_str).unwrap_or("");
     let rate: u32 = kv.get("sample_rate").ok_or("ffprobe gave no sample_rate")?.parse().map_err(|_| "bad rate")?;
     let ch: usize = kv.get("channels").ok_or("ffprobe gave no channels")?.parse().map_err(|_| "bad channels")?;
     let raw = capture(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(path).args(["-map", "0:a:0", "-f", "f32le", "-c:a", "pcm_f32le", "-"]))?;
-    let mut samples: Vec<f32> = raw.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
-    if codec == "speex" {
-        for s in &mut samples {
-            *s = s.clamp(-1.0, 1.0);
-        }
-    }
+    let samples = raw.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
     // Where ffmpeg puts the first sample on its timeline (frame timestamps of the decoded stream).
     let fm = capture(Command::new("ffmpeg").args(["-v", "error", "-i"]).arg(path).args(["-map", "0:a:0", "-f", "framemd5", "-"]))?;
     let text = String::from_utf8_lossy(&fm).into_owned();
@@ -1101,10 +1092,10 @@ fn mono(s: &[f32], ch: usize) -> Vec<f32> {
 /// Correlation of `a[start..start+win]` with `b` shifted by `k` (`b[i + k]`).
 fn corr(a: &[f32], b: &[f32], k: i64, start: usize, win: usize) -> f64 {
     let mut acc = 0.0_f64;
-    for (i, &sa) in a.iter().enumerate().take((start + win).min(a.len())).skip(start) {
+    for (i, &av) in a.iter().enumerate().take((start + win).min(a.len())).skip(start) {
         let j = i as i64 + k;
         if j >= 0 && (j as usize) < b.len() {
-            acc += f64::from(sa) * f64::from(b[j as usize]);
+            acc += f64::from(av) * f64::from(b[j as usize]);
         }
     }
     acc

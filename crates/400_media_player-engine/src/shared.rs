@@ -75,7 +75,7 @@ pub enum Notice {
     AudioDeviceLost,
     /// The source cannot be seeked (live stream).
     NotSeekable,
-    /// One stream could not be decoded and was skipped (FFmpeg's reason).
+    /// One stream could not be decoded and was skipped (with the decoder's reason).
     StreamSkipped(String),
     /// The hardware decoder did not work on this media; it now plays in software.
     HardwareDecodeFailed,

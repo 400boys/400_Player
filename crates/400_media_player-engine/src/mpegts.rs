@@ -22,6 +22,8 @@ use crate::rawaudio::{AudioFramer, AudioKind};
 const WRAP: i64 = 1 << 33;
 /// How much of the start of each video PES is kept to recognise key pictures and read stream parameters.
 const HEAD: usize = 4096;
+/// Safety cap on a single accumulated audio PES payload (guards against missing PUSI in corrupt TS files).
+const MAX_AUDIO_PES: usize = 4 << 20;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Codec {
@@ -82,6 +84,9 @@ fn resync(reader: &MediaReader, mut from: u64, packet_size: usize, file_len: u64
 
 /// The elementary-stream bytes of a PES gathered from `span` (the TS packets from its first to its last).
 pub(crate) fn pes_payload(span: &[u8], pid: u16, packet_size: usize) -> Vec<u8> {
+    if packet_size == 0 {
+        return Vec::new();
+    }
     let mut out = Vec::with_capacity(span.len());
     let mut first = true;
     // `span` starts on the 0x47 of the first packet, and so does every `packet_size` bytes after it.
@@ -271,6 +276,11 @@ fn psi_push(psi: &mut Psi, pusi: bool, payload: &[u8]) -> Option<Vec<u8>> {
         psi.buf.extend_from_slice(payload.get(1 + pointer..)?);
         psi.started = true;
     } else if psi.started {
+        if psi.buf.len().saturating_add(payload.len()) > 8192 {
+            psi.buf.clear();
+            psi.started = false;
+            return None;
+        }
         psi.buf.extend_from_slice(payload);
     } else {
         return None;
@@ -499,13 +509,14 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
                 if payload.len() >= 9 && payload[..3] == [0, 0, 1] {
                     let (pts, dts) = pes_times(payload);
                     let body = pes_body(payload).unwrap_or(&[]);
-                    let keep = if video { HEAD } else { usize::MAX };
+                    let keep = if video { HEAD } else { MAX_AUDIO_PES };
                     ix.es[i].pes = Some(Pes { start: at, end: at, pts, dts, random_access, data: body[..body.len().min(keep)].to_vec() });
                 }
             } else if let Some(p) = ix.es[i].pes.as_mut() {
                 p.random_access |= random_access;
                 p.end = at;
-                let room = if video { HEAD.saturating_sub(p.data.len()) } else { payload.len() };
+                let limit = if video { HEAD } else { MAX_AUDIO_PES };
+                let room = limit.saturating_sub(p.data.len());
                 p.data.extend_from_slice(&payload[..payload.len().min(room)]);
             }
         }

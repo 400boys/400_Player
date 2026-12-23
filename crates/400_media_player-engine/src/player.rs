@@ -41,6 +41,8 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(45);
 const BUFFER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Audio that must be queued before playback starts, in seconds.
 const PREROLL_SECONDS: f64 = 0.25;
+/// Minimum interval between automatic audio-device reopens after a driver error.
+const AUDIO_REOPEN_COOLDOWN: Duration = Duration::from_secs(1);
 
 enum Cmd {
     Open { source: String, start: Option<f64>, paused: bool, selection: StreamSelection },
@@ -125,6 +127,7 @@ impl Player {
             thumb_source: String::new(),
             media_counter: 0,
             hw_blocked: None,
+            last_audio_reopen: None,
         };
         let thread = thread::Builder::new().name("400_media_player-ctl".into()).stack_size(4 * 1024 * 1024).spawn(move || controller.run()).expect("spawn controller");
         Player { shared, tx, events: ev_rx, subtitles, ui, thumbs, thread: Some(thread) }
@@ -446,6 +449,8 @@ struct Controller {
     media_counter: u64,
     /// A source whose hardware decoding failed: it plays in software from now on.
     hw_blocked: Option<String>,
+    /// Cooldown timestamp for automatic audio device reopens on driver errors.
+    last_audio_reopen: Option<Instant>,
 }
 
 impl Controller {
@@ -631,6 +636,7 @@ impl Controller {
                 let start = start.filter(|s| *s > 0.0);
                 self.shared.counters.decoded_frames.store(0, Ordering::Relaxed);
                 self.shared.counters.dropped_late.store(0, Ordering::Relaxed);
+                self.shared.counters.dropped_decoder.store(0, Ordering::Relaxed);
                 self.shared.counters.presented.store(0, Ordering::Relaxed);
                 self.shared.counters.bytes_read.store(0, Ordering::Relaxed);
                 self.shared.counters.decode_errors.store(0, Ordering::Relaxed);
@@ -868,10 +874,11 @@ impl Controller {
         }
         if let Some(a) = &self.audio
             && a.shared.device_error.swap(false, Ordering::AcqRel)
+            && self.last_audio_reopen.is_none_or(|t| t.elapsed() >= AUDIO_REOPEN_COOLDOWN)
         {
-            tracing::warn!("audio device lost; reopening");
+            self.last_audio_reopen = Some(Instant::now());
+            tracing::warn!("audio device lost; reopening (preserving preferred device)");
             self.shared.emit(Event::Warning(Notice::AudioDeviceLost));
-            self.cfg.audio_device = None;
             self.reopen_audio();
         }
         match self.phase {

@@ -115,18 +115,21 @@ fn opus_packet_samples(pkt: &[u8]) -> i64 {
 /// Vorbis comment block (Vorbis `\x03vorbis` headers, Opus `OpusTags`) as lowercase key/value pairs.
 fn comments(packet: &[u8], skip: usize) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    let read_u32 = |at: usize| packet.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let read_u32 = |at: usize| packet.get(at..at.checked_add(4)?).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     let Some(vendor) = read_u32(skip) else { return out };
-    let mut at = skip + 4 + vendor;
+    let Some(mut at) = skip.checked_add(4).and_then(|v| v.checked_add(vendor)) else { return out };
     let Some(count) = read_u32(at) else { return out };
-    at += 4;
+    let Some(next) = at.checked_add(4) else { return out };
+    at = next;
     for _ in 0..count.min(256) {
         let Some(len) = read_u32(at) else { break };
-        let Some(raw) = packet.get(at + 4..at + 4 + len) else { break };
+        let Some(start) = at.checked_add(4) else { break };
+        let Some(end) = start.checked_add(len) else { break };
+        let Some(raw) = packet.get(start..end) else { break };
         if let Some((k, v)) = String::from_utf8_lossy(raw).split_once('=') {
             out.push((k.trim().to_lowercase(), v.trim().to_owned()));
         }
-        at += 4 + len;
+        at = end;
     }
     out
 }
@@ -179,7 +182,7 @@ impl Track {
         match codec {
             Codec::Vorbis => {
                 t.channels = u16::from(first[11]).max(1);
-                t.sample_rate = u32::from_le_bytes([first[12], first[13], first[14], first[15]]).max(1);
+                t.sample_rate = u32::from_le_bytes([first[12], first[13], first[14], first[15]]).clamp(1, 768_000);
                 t.blocksize = [1i64 << (first[28] & 0x0F), 1i64 << (first[28] >> 4)];
             }
             Codec::Opus => {
@@ -189,20 +192,20 @@ impl Track {
             }
             Codec::Flac => {
                 let info = &first[17..17 + 34];
-                t.sample_rate = (u32::from(info[10]) << 12) | (u32::from(info[11]) << 4) | (u32::from(info[12]) >> 4);
+                t.sample_rate = ((u32::from(info[10]) << 12) | (u32::from(info[11]) << 4) | (u32::from(info[12]) >> 4)).clamp(1, 768_000);
                 t.channels = u16::from(((info[12] >> 1) & 7) + 1);
                 t.flac_info = info.to_vec();
             }
             Codec::Theora => {
-                let n = |at: usize| u32::from_be_bytes([first[at], first[at + 1], first[at + 2], first[at + 3]]);
-                t.theora_fps = (n(22).max(1), n(26).max(1));
+                let n = |at: usize| u32::from_be_bytes([first[at], first[at + 1], first[at + 2], first[at + 3]]).clamp(1, i32::MAX as u32);
+                t.theora_fps = (n(22), n(26));
             }
             Codec::Speex => {
-                t.sample_rate = first.get(36..40).map_or(16_000, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-                t.channels = first.get(48..52).map_or(1, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as u16).max(1);
+                t.sample_rate = first.get(36..40).map_or(16_000, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).clamp(1, 768_000);
+                t.channels = first.get(48..52).map_or(1, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]).min(64) as u16).max(1);
                 let word = |at: usize| first.get(at..at + 4).map_or(0, |b| i64::from(u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
                 // Frame size (samples) times frames per packet, both from the header; extra headers follow the comments.
-                t.packet_samples = word(56) * word(64).max(1);
+                t.packet_samples = word(56).clamp(1, 65_536) * word(64).clamp(1, 256);
                 t.want = 2 + word(68).clamp(0, 8) as usize;
             }
         }
@@ -311,7 +314,7 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
                 None => break,
             }
         };
-        pos = page.body_offset + page.body.len() as u64;
+        pos = page.body_offset.saturating_add(page.body.len() as u64);
         if ignored.contains(&page.serial) {
             continue;
         }
@@ -337,6 +340,7 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
         };
         let track = &mut tracks[ti];
 
+        const MAX_OGG_PACKET: usize = 16 << 20;
         if page.flags & 0x01 == 0 {
             track.partial.clear(); // a packet that began on a page we never saw
         }
@@ -352,8 +356,16 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
             // A packet ends here.
             let end = start + len;
             let (data, inline): (&[u8], bool) = if spans_pages {
-                track.partial.extend_from_slice(&page.body[start..end]);
-                (&track.partial, true)
+                if track.partial.len().saturating_add(end - start) <= MAX_OGG_PACKET {
+                    track.partial.extend_from_slice(&page.body[start..end]);
+                    (&track.partial, true)
+                } else {
+                    track.partial.clear();
+                    spans_pages = false;
+                    start = end;
+                    len = 0;
+                    continue;
+                }
             } else {
                 (&page.body[start..end], false)
             };
@@ -377,7 +389,7 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
                     };
                     entries.push(entry);
                     if track.codec != Codec::Theora {
-                        track.pos += dur;
+                        track.pos = track.pos.saturating_add(dur);
                     }
                 }
             }
@@ -388,8 +400,15 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
         }
         if len > 0 {
             // The last packet of the page continues on the next one.
-            track.partial.clear();
-            track.partial.extend_from_slice(&page.body[start..]);
+            if !spans_pages {
+                track.partial.clear();
+            }
+            let tail = &page.body[start..];
+            if track.partial.len().saturating_add(tail.len()) <= MAX_OGG_PACKET {
+                track.partial.extend_from_slice(tail);
+            } else {
+                track.partial.clear();
+            }
         }
         // The granule position is the end of the last packet completed on this page.
         if completed > 0 && page.granule >= 0 && track.is_audio() {
@@ -620,5 +639,32 @@ mod tests {
             assert_eq!(vorbis_modes(&build(&flags)), Some(flags.clone()), "{flags:?}");
         }
         assert_eq!(vorbis_modes(b"not a setup header"), None);
+    }
+
+    #[test]
+    fn corrupt_comments_and_multi_page_continuations_are_guarded() {
+        // Overflowing vendor / tag lengths in comments must not panic.
+        let mut bad_tags = b"OpusTags".to_vec();
+        bad_tags.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(comments(&bad_tags, 8).is_empty());
+
+        let mut bad_entry = b"OpusTags".to_vec();
+        bad_entry.extend_from_slice(&0u32.to_le_bytes());
+        bad_entry.extend_from_slice(&1u32.to_le_bytes());
+        bad_entry.extend_from_slice(&u32::MAX.to_le_bytes());
+        assert!(comments(&bad_entry, 8).is_empty());
+
+        // A 3-page continued packet must preserve page 1 + page 2 + page 3 bytes (not overwrite page 1!).
+        let mut pkt = vec![0xFC];
+        pkt.extend(std::iter::repeat_n(0x42u8, 600));
+        let (p1, rest) = pkt.split_at(255);
+        let (p2, p3) = rest.split_at(255);
+        let mut file = page(9, 0x02, 0, &[&opus_head(2, 0)], false);
+        file.extend(page(9, 0, 0, &[b"OpusTags\0\0\0\0\0\0\0\0"], false));
+        file.extend(page(9, 0, -1, &[p1], true));
+        file.extend(page(9, 0x01, -1, &[p2], true));
+        file.extend(page(9, 0x04 | 0x01, 960, &[p3], false));
+        let c = open(file).expect("3-page continued packet parses");
+        assert!(matches!(c.entries[0].payload, crate::container::PacketPayload::Inline(ref d) if *d == pkt));
     }
 }

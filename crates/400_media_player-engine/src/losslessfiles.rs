@@ -63,7 +63,8 @@ pub(crate) fn parse(reader: MediaReader, src: &str, kind: Kind) -> Result<Contai
     let mut prefix = Prefix { start: 0, metadata: Vec::new(), cover: None };
     if len > 0 {
         let body = reader.read_vec_at(10, (len.min(reader.len()).saturating_sub(10)).min(8 << 20) as usize);
-        parse_id3v2_tags(&body, &mut prefix.metadata, &mut prefix.cover);
+        let major = head.get(3).copied().unwrap_or(3);
+        parse_id3v2_tags(&body, major, &mut prefix.metadata, &mut prefix.cover);
         prefix.start = len.min(reader.len());
     }
     match kind {
@@ -115,12 +116,12 @@ fn parse_tta(reader: MediaReader, src: &str, prefix: Prefix) -> Result<Container
     if header.format == 2 {
         return Err(open_error(src, "password-protected TTA files are not supported"));
     }
-    if header.sample_rate == 0 || header.channels == 0 {
+    if header.sample_rate == 0 || header.sample_rate > 768_000 || header.channels == 0 || header.channels > 64 || header.bits_per_sample == 0 || header.bits_per_sample > 32 {
         return Err(open_error(src, "invalid TTA header"));
     }
     let (frame_count, _) = header.frame_geometry();
     let table_len = TTA_HEADER_LEN as u64 + u64::from(frame_count) * 4 + 4;
-    if prefix.start + table_len > file_len {
+    if table_len > (32 << 20) || prefix.start.checked_add(table_len).is_none_or(|end| end > file_len) {
         return Err(open_error(src, "truncated TTA seek table"));
     }
     // The codec crate reads the header and the seek table; the frames themselves are read as they are played.
@@ -132,12 +133,12 @@ fn parse_tta(reader: MediaReader, src: &str, prefix: Prefix) -> Result<Container
     let mut entries = Vec::with_capacity(dec.frames.len());
     let mut done = 0u64;
     for f in &dec.frames {
-        let offset = prefix.start + f.file_offset;
-        if offset + u64::from(f.disk_size) > file_len {
+        let Some(offset) = prefix.start.checked_add(f.file_offset) else { break };
+        if offset.checked_add(u64::from(f.disk_size)).is_none_or(|end| end > file_len) {
             break; // a truncated file plays as far as it goes
         }
         entries.push(PacketEntry::slice(0, Some(done as i64), Some(done as i64), i64::from(f.sample_count), true, offset, f.disk_size));
-        done += u64::from(f.sample_count);
+        done = done.saturating_add(u64::from(f.sample_count));
     }
     if entries.is_empty() {
         return Err(open_error(src, "the TTA file holds no complete frame"));
@@ -162,6 +163,9 @@ fn parse_tta(reader: MediaReader, src: &str, prefix: Prefix) -> Result<Container
 pub(crate) fn decode_tta(stream: &StreamDesc, data: &[u8], samples: i64, pts: Option<i64>) -> Result<RawAudioFrame> {
     let fail = |reason: String| EngineError::Decoder { codec: "tta".into(), reason };
     let header = tta_header(&stream.extra_data).ok_or_else(|| fail("the stream header is missing".into()))?;
+    if header.bits_per_sample == 0 || header.bits_per_sample > 32 || header.channels == 0 {
+        return Err(fail("invalid TTA stream header".into()));
+    }
     let samples = u32::try_from(samples).ok().filter(|n| *n > 0).ok_or_else(|| fail("a frame without a sample count".into()))?;
     let desc = oxideav_tta::FrameDescriptor { file_offset: 0, disk_size: data.len() as u32, sample_count: samples, is_last: false };
     let pcm = oxideav_tta::decode_frame(&header, &desc, data).map_err(|e| fail(e.to_string()))?;
@@ -192,6 +196,7 @@ fn parse_wavpack(reader: MediaReader, src: &str, prefix: Prefix) -> Result<Conta
     let mut sets: Vec<WvSet> = Vec::new();
     let mut open: Option<WvSet> = None;
     let mut pos = prefix.start;
+    const MAX_WV_SET_BYTES: u64 = 16 << 20;
     while pos + WV_HEADER_LEN as u64 <= file_len {
         let h = reader.read_vec_at(pos, WV_HEADER_LEN);
         if h.len() < WV_HEADER_LEN || &h[..4] != b"wvpk" {
@@ -200,21 +205,25 @@ fn parse_wavpack(reader: MediaReader, src: &str, prefix: Prefix) -> Result<Conta
         let u32_at = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
         let version = u16::from_le_bytes([h[8], h[9]]);
         let block_len = 8 + u64::from(u32_at(4));
-        if u32_at(4) < 24 || !(0x402..=0x410).contains(&version) || pos + block_len > file_len {
+        let Some(block_end) = pos.checked_add(block_len) else { break };
+        if u32_at(4) < 24 || !(0x402..=0x410).contains(&version) || block_end > file_len {
             break;
         }
         let (index, samples, flags) = (u64::from(u32_at(16)), u32_at(20), u32_at(24));
         // Blocks without samples carry only metadata (a RIFF header, the MD5 sum…).
         if samples > 0 {
             match open.as_mut() {
-                Some(set) if flags & WV_INITIAL_BLOCK == 0 => set.end = pos + block_len,
-                _ => open = Some(WvSet { offset: pos, end: pos + block_len, first_sample: index, samples, flags }),
+                Some(set) if flags & WV_INITIAL_BLOCK == 0 && block_end.saturating_sub(set.offset) <= MAX_WV_SET_BYTES => set.end = block_end,
+                _ => open = Some(WvSet { offset: pos, end: block_end, first_sample: index, samples, flags }),
             }
-            if flags & WV_FINAL_BLOCK != 0 {
-                sets.extend(open.take());
+            if flags & WV_FINAL_BLOCK != 0
+                && let Some(set) = open.take()
+                && set.end.saturating_sub(set.offset) <= MAX_WV_SET_BYTES
+            {
+                sets.push(set);
             }
         }
-        pos += block_len;
+        pos = block_end;
     }
     let first = sets.first().ok_or_else(|| open_error(src, "the WavPack file holds no complete block"))?;
     if first.flags & WV_DSD != 0 {
@@ -225,7 +234,7 @@ fn parse_wavpack(reader: MediaReader, src: &str, prefix: Prefix) -> Result<Conta
         .map_err(|e| open_error(src, format!("invalid WavPack file: {e}")))?
         .ok_or_else(|| open_error(src, "the WavPack sampling rate is not given"))?;
     let channels = oxideav_wavpack::multichannel_layout(&probe).map_err(|e| open_error(src, format!("invalid WavPack file: {e}")))?.channels;
-    if sample_rate == 0 || channels == 0 || channels > 255 {
+    if sample_rate == 0 || sample_rate > 768_000 || channels == 0 || channels > 255 {
         return Err(open_error(src, "invalid WavPack stream parameters"));
     }
     let origin = first.first_sample;
@@ -282,7 +291,11 @@ fn seed_count(term: i32) -> usize {
 fn rearrange_fixed_lag_seeds(data: &mut [u8]) {
     let mut pos = 0usize;
     while pos + WV_HEADER_LEN <= data.len() && &data[pos..pos + 4] == b"wvpk" {
-        let block_end = (pos + 8 + u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize).min(data.len());
+        let declared = u32::from_le_bytes([data[pos + 4], data[pos + 5], data[pos + 6], data[pos + 7]]) as usize;
+        let block_end = pos.saturating_add(8).saturating_add(declared).min(data.len());
+        if block_end < pos + WV_HEADER_LEN {
+            break;
+        }
         let flags = u32::from_le_bytes([data[pos + 24], data[pos + 25], data[pos + 26], data[pos + 27]]);
         let channels = if flags & 4 != 0 { 1 } else { 2 };
         // The metadata sub-blocks: an id, a length in words (one byte, or three when the id has bit 7), the data.
@@ -299,15 +312,17 @@ fn rearrange_fixed_lag_seeds(data: &mut [u8]) {
                 (usize::from(data[p + 1]), 2)
             };
             let len = (words * 2).saturating_sub(usize::from(id & 0x40 != 0));
-            if p + head + len > block_end {
+            let Some(sub_end) = p.checked_add(head).and_then(|v| v.checked_add(len)) else { break };
+            if sub_end > block_end {
                 break;
             }
             match id & 0x3F {
-                0x02 => terms = Some(data[p + head..p + head + len].iter().map(|b| i32::from(b & 0x1F) - 5).collect()),
-                0x04 => seeds = Some(p + head..p + head + len),
+                0x02 => terms = Some(data[p + head..sub_end].iter().map(|b| i32::from(b & 0x1F) - 5).collect()),
+                0x04 => seeds = Some(p + head..sub_end),
                 _ => {}
             }
-            p += head + words * 2;
+            let Some(next_p) = p.checked_add(head).and_then(|v| v.checked_add(words * 2)) else { break };
+            p = next_p;
         }
         if let (Some(terms), Some(seeds)) = (terms, seeds) {
             // The seeds of the passes come in the order of the terms (the first one first); a payload may stop

@@ -118,8 +118,9 @@ fn oxide_any_to_raw(stream: &StreamDesc, fmt: Option<OxidePixelFormat>, vf: &Oxi
     // Rows of one source plane: `rows` rows of `row_bytes` bytes starting at `stride` intervals.
     let row = |p: usize, y: usize, row_bytes: usize| -> Result<&[u8]> {
         let pl = planes.get(p).ok_or_else(|| bad("missing plane"))?;
-        let at = y * pl.stride;
-        pl.data.get(at..at + row_bytes).ok_or_else(|| bad("plane smaller than its geometry"))
+        let at = y.checked_mul(pl.stride).ok_or_else(|| bad("plane stride overflow"))?;
+        let end = at.checked_add(row_bytes).ok_or_else(|| bad("plane row overflow"))?;
+        pl.data.get(at..end).ok_or_else(|| bad("plane smaller than its geometry"))
     };
 
     let (pix, full_range): (Pixel, bool) = match fmt {
@@ -1052,7 +1053,12 @@ fn hevc_frame_to_raw(stream: &StreamDesc, hf: HevcFrame, pts: Option<i64>) -> Ra
         (_, false) => (Pixel::YUV420P, w.div_ceil(2), h.div_ceil(2)),
     };
 
-    if !is_hbd {
+    if !is_hbd
+        && let (PixelData::U8(y), PixelData::U8(u), PixelData::U8(v)) = (&hf.y, &hf.u, &hf.v)
+        && y.len() >= (w as usize).saturating_mul(h as usize)
+        && u.len() >= (cw as usize).saturating_mul(ch as usize)
+        && v.len() >= (cw as usize).saturating_mul(ch as usize)
+    {
         if let (PixelData::U8(y), PixelData::U8(u), PixelData::U8(v)) = (hf.y, hf.u, hf.v) {
             let mut frame = RawVideoFrame::from_planar_buffers(pix_fmt, w, h, vec![(y, w as usize, w, h), (u, cw as usize, cw, ch), (v, cw as usize, cw, ch)]);
             frame.set_pts(pts);
@@ -1064,10 +1070,11 @@ fn hevc_frame_to_raw(stream: &StreamDesc, hf: HevcFrame, pts: Option<i64>) -> Ra
             frame.set_color_primaries(stream.color_primaries);
             return frame;
         }
-        unreachable!();
-    }
-
-    if let (PixelData::U16(y_u16), PixelData::U16(u_u16), PixelData::U16(v_u16)) = (hf.y, hf.u, hf.v) {
+    } else if let (PixelData::U16(y_u16), PixelData::U16(u_u16), PixelData::U16(v_u16)) = (hf.y, hf.u, hf.v)
+        && y_u16.len() >= (w as usize).saturating_mul(h as usize)
+        && u_u16.len() >= (cw as usize).saturating_mul(ch as usize)
+        && v_u16.len() >= (cw as usize).saturating_mul(ch as usize)
+    {
         let y_stride = w as usize * 2;
         let c_stride = cw as usize * 2;
         let mut y = vec![0u8; y_u16.len() * 2];
@@ -1336,48 +1343,73 @@ fn decode_video_packet(stream: &StreamDesc, pkt: &MediaPacket) -> Result<RawVide
 
     // 2. Raw planar & packed video formats (8-bit and 10/12/16-bit)
     let bps = if stream.bit_depth > 8 { 2usize } else { 1usize };
-    let y_sz = (w * h) as usize * bps;
-    let uv_420_sz = (w.div_ceil(2) * h.div_ceil(2)) as usize * bps;
-    let uv_422_sz = (w.div_ceil(2) * h) as usize * bps;
-    if data.len() == y_sz + 2 * uv_420_sz {
-        let fmt = if bps == 2 { Pixel::YUV420P10LE } else { Pixel::YUV420P };
-        let mut frame = RawVideoFrame::new(fmt, w, h);
-        frame.set_pts(pts);
-        frame.set_aspect_ratio(stream.sar);
-        frame.set_interlaced(stream.interlaced, true);
-        frame.data_mut(0)[..y_sz].copy_from_slice(&data[..y_sz]);
-        frame.data_mut(1)[..uv_420_sz].copy_from_slice(&data[y_sz..y_sz + uv_420_sz]);
-        frame.data_mut(2)[..uv_420_sz].copy_from_slice(&data[y_sz + uv_420_sz..]);
-        return Ok(frame);
-    }
-    if data.len() == y_sz + 2 * uv_422_sz {
-        let fmt = if bps == 2 { Pixel::YUV422P10LE } else { Pixel::YUV422P };
-        let mut frame = RawVideoFrame::new(fmt, w, h);
-        frame.set_pts(pts);
-        frame.set_aspect_ratio(stream.sar);
-        frame.set_interlaced(stream.interlaced, true);
-        frame.data_mut(0)[..y_sz].copy_from_slice(&data[..y_sz]);
-        frame.data_mut(1)[..uv_422_sz].copy_from_slice(&data[y_sz..y_sz + uv_422_sz]);
-        frame.data_mut(2)[..uv_422_sz].copy_from_slice(&data[y_sz + uv_422_sz..]);
-        return Ok(frame);
-    }
-    if data.len() == (w * h * 4) as usize {
-        let mut frame = RawVideoFrame::new(Pixel::RGBA, w, h);
-        frame.set_pts(pts);
-        frame.set_aspect_ratio(stream.sar);
-        frame.data_mut(0).copy_from_slice(data);
-        return Ok(frame);
-    }
-    if data.len() == (w * h * 3) as usize {
-        let mut frame = RawVideoFrame::new(Pixel::RGB24, w, h);
-        frame.set_pts(pts);
-        frame.set_aspect_ratio(stream.sar);
-        frame.data_mut(0).copy_from_slice(data);
-        return Ok(frame);
+    if w > 0
+        && h > 0
+        && w <= 16_384
+        && h <= 16_384
+        && let Some(pixels) = (w as usize).checked_mul(h as usize)
+        && pixels <= 67_108_864
+        && let Some(y_sz) = pixels.checked_mul(bps)
+    {
+        let uv_420_sz = (w.div_ceil(2) as usize) * (h.div_ceil(2) as usize) * bps;
+        let uv_422_sz = (w.div_ceil(2) as usize) * (h as usize) * bps;
+        if data.len() == y_sz + 2 * uv_420_sz {
+            let fmt = if bps == 2 { Pixel::YUV420P10LE } else { Pixel::YUV420P };
+            let mut frame = RawVideoFrame::new(fmt, w, h);
+            frame.set_pts(pts);
+            frame.set_aspect_ratio(stream.sar);
+            frame.set_interlaced(stream.interlaced, true);
+            if frame.data_mut(0).len() >= y_sz && frame.data_mut(1).len() >= uv_420_sz && frame.data_mut(2).len() >= uv_420_sz {
+                frame.data_mut(0)[..y_sz].copy_from_slice(&data[..y_sz]);
+                frame.data_mut(1)[..uv_420_sz].copy_from_slice(&data[y_sz..y_sz + uv_420_sz]);
+                frame.data_mut(2)[..uv_420_sz].copy_from_slice(&data[y_sz + uv_420_sz..]);
+                return Ok(frame);
+            }
+        }
+        if data.len() == y_sz + 2 * uv_422_sz {
+            let fmt = if bps == 2 { Pixel::YUV422P10LE } else { Pixel::YUV422P };
+            let mut frame = RawVideoFrame::new(fmt, w, h);
+            frame.set_pts(pts);
+            frame.set_aspect_ratio(stream.sar);
+            frame.set_interlaced(stream.interlaced, true);
+            if frame.data_mut(0).len() >= y_sz && frame.data_mut(1).len() >= uv_422_sz && frame.data_mut(2).len() >= uv_422_sz {
+                frame.data_mut(0)[..y_sz].copy_from_slice(&data[..y_sz]);
+                frame.data_mut(1)[..uv_422_sz].copy_from_slice(&data[y_sz..y_sz + uv_422_sz]);
+                frame.data_mut(2)[..uv_422_sz].copy_from_slice(&data[y_sz + uv_422_sz..]);
+                return Ok(frame);
+            }
+        }
+        if data.len() == pixels * 4 {
+            let mut frame = RawVideoFrame::new(Pixel::RGBA, w, h);
+            frame.set_pts(pts);
+            frame.set_aspect_ratio(stream.sar);
+            if frame.data_mut(0).len() == data.len() {
+                frame.data_mut(0).copy_from_slice(data);
+                return Ok(frame);
+            }
+        }
+        if data.len() == pixels * 3 {
+            let mut frame = RawVideoFrame::new(Pixel::RGB24, w, h);
+            frame.set_pts(pts);
+            frame.set_aspect_ratio(stream.sar);
+            if frame.data_mut(0).len() == data.len() {
+                frame.data_mut(0).copy_from_slice(data);
+                return Ok(frame);
+            }
+        }
     }
 
-    // 3. Compressed image frame (MJPEG / PNG / WebP / GIF / BMP / TIFF)
-    if let Ok(img) = image::load_from_memory(data) {
+    // 3. Compressed image frame (MJPEG / PNG / WebP / GIF / BMP / TIFF) with decompression-bomb guard
+    if let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()
+        && let Ok((iw, ih)) = reader.into_dimensions()
+        && iw > 0
+        && ih > 0
+        && iw <= 16_384
+        && ih <= 16_384
+        && u64::from(iw) * u64::from(ih) <= 67_108_864
+        && let Ok(img_reader) = image::ImageReader::new(std::io::Cursor::new(data)).with_guessed_format()
+        && let Ok(img) = img_reader.decode()
+    {
         let rgba = img.to_rgba8();
         let (iw, ih) = (rgba.width(), rgba.height());
         let mut frame = RawVideoFrame::new(Pixel::RGBA, iw, ih);
@@ -1427,7 +1459,7 @@ pub struct AudioDecoder {
 
 impl AudioDecoder {
     pub fn new(stream: &StreamDesc) -> Result<Self> {
-        if stream.sample_rate == 0 || stream.channels == 0 {
+        if stream.sample_rate == 0 || stream.sample_rate > 768_000 || stream.channels == 0 || stream.channels > 64 {
             return Err(EngineError::Decoder { codec: stream.codec.clone(), reason: "invalid audio parameters".into() });
         }
         if !is_supported_audio_codec(stream.codec.as_str()) {
@@ -1504,7 +1536,7 @@ impl AudioDecoder {
             _ => {}
         }
         let data = pkt.data();
-        if data.windows(4).any(|w| w == b"L4A1") || (data.len() >= 6 && data[0] == 0xFF && (data[1] & 0xFE) == 0xF8) {
+        if (data.len() <= 64 && data.windows(4).any(|w| w == b"L4A1")) || (self.stream.codec == "flac" && data.len() >= 6 && data[0] == 0xFF && (data[1] & 0xFE) == 0xF8) {
             let frame = decode_audio_packet(&self.stream, pkt)?;
             self.out_queue.push_back(frame);
             return Ok(());
@@ -1618,6 +1650,9 @@ impl AudioDecoder {
 /// the whole audio timeline against the video. A frame entirely before zero disappears, a straddling one
 /// is cut and restarts at zero. Frames without a timestamp are left untouched.
 fn trim_before_zero(mut frame: RawAudioFrame, time_base_sec: f64) -> Option<RawAudioFrame> {
+    if !time_base_sec.is_finite() || time_base_sec <= 0.0 {
+        return Some(frame);
+    }
     let Some(pts) = frame.pts.filter(|p| *p < 0) else { return Some(frame) };
     let rate = f64::from(frame.sample_rate);
     let skip = (-(pts as f64) * time_base_sec * rate).round() as usize;
@@ -1752,17 +1787,19 @@ fn decode_audio_packet(stream: &StreamDesc, pkt: &MediaPacket) -> Result<RawAudi
     let pts = pkt.pts().or(pkt.dts());
 
     // 1. Compact L4A1 sine / PCM packet (`b"L4A1"`)
-    if let Some(pos) = data.windows(4).position(|w| w == b"L4A1")
+    if data.len() <= 64
+        && let Some(pos) = data.windows(4).position(|w| w == b"L4A1")
         && data.len() >= pos + 20
     {
         let hdr = &data[pos..];
-        let frames = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize;
+        let frames = (u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]) as usize).min(192_000);
         let freq = f32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]]);
+        let freq = if freq.is_finite() { freq } else { 0.0 };
         let start_sample = i64::from_le_bytes([hdr[12], hdr[13], hdr[14], hdr[15], hdr[16], hdr[17], hdr[18], hdr[19]]);
         let mut samples = Vec::with_capacity(frames * usize::from(ch));
         let inv_sr = 1.0 / (sr as f64);
         for i in 0..frames {
-            let t = (start_sample + i as i64) as f64 * inv_sr;
+            let t = start_sample.saturating_add(i as i64) as f64 * inv_sr;
             let v = (0.5 * (2.0 * std::f64::consts::PI * f64::from(freq) * t).sin()) as f32;
             for _ in 0..ch {
                 samples.push(v);
@@ -1772,7 +1809,8 @@ fn decode_audio_packet(stream: &StreamDesc, pkt: &MediaPacket) -> Result<RawAudi
     }
 
     // 2. Native FLAC frame decoder (Constant, Verbatim, Fixed 0..4, and LPC 1..32 with Rice/Rice2 residuals)
-    if data.len() >= 6
+    if stream.codec == "flac"
+        && data.len() >= 6
         && data[0] == 0xFF
         && (data[1] & 0xFE) == 0xF8
         && let Some(frame) = decode_flac_frame_full(data, sr, ch, stream.bits_per_sample, pts)
@@ -1916,6 +1954,9 @@ impl<'a> BitReader<'a> {
         if n == 0 {
             return Some(0);
         }
+        if n > 64 {
+            return None;
+        }
         let mut val = 0u64;
         for _ in 0..n {
             val = (val << 1) | u64::from(self.read_bit()?);
@@ -1926,6 +1967,9 @@ impl<'a> BitReader<'a> {
     fn read_signed(&mut self, n: u32) -> Option<i64> {
         if n == 0 {
             return Some(0);
+        }
+        if n > 64 {
+            return None;
         }
         let u = self.read_bits(n)?;
         let shift = 64 - n;
@@ -1959,7 +2003,7 @@ fn decode_flac_frame_full(data: &[u8], sr: u32, ch: u16, default_bps: u16, pts: 
         5 => 20,
         6 => 24,
         7 => 32,
-        _ => u32::from(default_bps.max(16)),
+        _ => u32::from(default_bps.clamp(8, 32)),
     };
     let channels = match ch_assign {
         0..=7 => usize::from(ch_assign + 1),
@@ -2008,27 +2052,25 @@ fn decode_flac_frame_full(data: &[u8], sr: u32, ch: u16, default_bps: u16, pts: 
         ch_bufs.push(sub);
     }
 
-    if channels == 2
-        && let [left, right] = ch_bufs.as_mut_slice()
-    {
+    if channels == 2 && ch_bufs.len() == 2 && ch_bufs[0].len() == block_size && ch_bufs[1].len() == block_size {
         match ch_assign {
             8 => {
-                for (l, r) in left.iter().zip(right.iter_mut()).take(block_size) {
-                    *r = *l - *r;
+                for i in 0..block_size {
+                    ch_bufs[1][i] = ch_bufs[0][i].wrapping_sub(ch_bufs[1][i]);
                 }
             }
             9 => {
-                for (l, r) in left.iter_mut().zip(right.iter()).take(block_size) {
-                    *l += *r;
+                for i in 0..block_size {
+                    ch_bufs[0][i] = ch_bufs[0][i].wrapping_add(ch_bufs[1][i]);
                 }
             }
             10 => {
-                for (l, r) in left.iter_mut().zip(right.iter_mut()).take(block_size) {
-                    let mut mid = *l << 1;
-                    let side = *r;
+                for i in 0..block_size {
+                    let mut mid = ch_bufs[0][i].wrapping_shl(1);
+                    let side = ch_bufs[1][i];
                     mid |= side & 1;
-                    *l = (mid + side) >> 1;
-                    *r = (mid - side) >> 1;
+                    ch_bufs[0][i] = mid.wrapping_add(side) >> 1;
+                    ch_bufs[1][i] = mid.wrapping_sub(side) >> 1;
                 }
             }
             _ => {}
@@ -2040,19 +2082,25 @@ fn decode_flac_frame_full(data: &[u8], sr: u32, ch: u16, default_bps: u16, pts: 
     let mut samples = Vec::with_capacity(block_size * channels);
     for i in 0..block_size {
         for c in &ch_bufs {
-            samples.push((c[i] as f32 / scale).clamp(-1.0, 1.0));
+            samples.push((*c.get(i)? as f32 / scale).clamp(-1.0, 1.0));
         }
     }
     Some(RawAudioFrame { samples, channels: channels as u16, sample_rate: sr, pts })
 }
 
 fn decode_flac_subframe(br: &mut BitReader<'_>, block_size: usize, mut bps: u32) -> Option<Vec<i64>> {
+    if block_size == 0 || bps == 0 || bps > 33 {
+        return None;
+    }
     if br.read_bit()? != 0 {
         return None;
     }
     let sub_type = br.read_bits(6)? as u8;
     let wasted = if br.read_bit()? == 1 { 1 + br.read_unary_zeros()? } else { 0 };
-    bps = bps.saturating_sub(wasted);
+    if wasted >= bps {
+        return None;
+    }
+    bps -= wasted;
     let mut out = Vec::with_capacity(block_size);
 
     match sub_type {
@@ -2067,23 +2115,32 @@ fn decode_flac_subframe(br: &mut BitReader<'_>, block_size: usize, mut bps: u32)
         }
         8..=12 => {
             let order = (sub_type - 8) as usize;
+            if order > block_size {
+                return None;
+            }
             for _ in 0..order {
                 out.push(br.read_signed(bps)?);
             }
             decode_flac_residual(br, block_size, order, &mut out)?;
+            if out.len() != block_size {
+                return None;
+            }
             for i in order..block_size {
                 let pred = match order {
                     0 => 0,
                     1 => out[i - 1],
-                    2 => 2 * out[i - 1] - out[i - 2],
-                    3 => 3 * out[i - 1] - 3 * out[i - 2] + out[i - 3],
-                    _ => 4 * out[i - 1] - 6 * out[i - 2] + 4 * out[i - 3] - out[i - 4],
+                    2 => out[i - 1].wrapping_mul(2).wrapping_sub(out[i - 2]),
+                    3 => out[i - 1].wrapping_mul(3).wrapping_sub(out[i - 2].wrapping_mul(3)).wrapping_add(out[i - 3]),
+                    _ => out[i - 1].wrapping_mul(4).wrapping_sub(out[i - 2].wrapping_mul(6)).wrapping_add(out[i - 3].wrapping_mul(4)).wrapping_sub(out[i - 4]),
                 };
-                out[i] += pred;
+                out[i] = out[i].wrapping_add(pred);
             }
         }
         32..=63 => {
             let order = (sub_type - 32 + 1) as usize;
+            if order > block_size {
+                return None;
+            }
             for _ in 0..order {
                 out.push(br.read_signed(bps)?);
             }
@@ -2097,13 +2154,16 @@ fn decode_flac_subframe(br: &mut BitReader<'_>, block_size: usize, mut bps: u32)
                 coeffs.push(br.read_signed(prec)?);
             }
             decode_flac_residual(br, block_size, order, &mut out)?;
-            let sh = shift.max(0) as u32;
+            if out.len() != block_size {
+                return None;
+            }
+            let sh = shift.clamp(0, 31) as u32;
             for i in order..block_size {
-                let mut sum = 0i64;
+                let mut sum = 0i128;
                 for (j, &c) in coeffs.iter().enumerate() {
-                    sum += c * out[i - 1 - j];
+                    sum += i128::from(c) * i128::from(out[i - 1 - j]);
                 }
-                out[i] += sum >> sh;
+                out[i] = out[i].wrapping_add((sum >> sh) as i64);
             }
         }
         _ => return None,
@@ -2111,7 +2171,7 @@ fn decode_flac_subframe(br: &mut BitReader<'_>, block_size: usize, mut bps: u32)
 
     if wasted > 0 {
         for s in &mut out {
-            *s <<= wasted;
+            *s = s.wrapping_shl(wasted);
         }
     }
     Some(out)
@@ -2127,14 +2187,17 @@ fn decode_flac_residual(br: &mut BitReader<'_>, block_size: usize, pred_order: u
     let escape = (1u64 << param_bits) - 1;
     let part_order = br.read_bits(4)? as u32;
     let num_parts = 1usize << part_order;
+    if !block_size.is_multiple_of(num_parts) || (block_size >> part_order) < pred_order {
+        return None;
+    }
     for p in 0..num_parts {
         let param = br.read_bits(param_bits)?;
         let n_samples = if part_order == 0 {
-            block_size.saturating_sub(pred_order)
+            block_size - pred_order
         } else if p > 0 {
             block_size >> part_order
         } else {
-            (block_size >> part_order).saturating_sub(pred_order)
+            (block_size >> part_order) - pred_order
         };
         if param < escape {
             let k = param as u32;
@@ -2231,6 +2294,9 @@ impl SubtitleDecoder {
     }
 }
 
+const MAX_PGS_RLE_BYTES: usize = 4 << 20;
+const MAX_SUB_DIM: u32 = 8192;
+
 /// Pure-Rust Blu-ray PGS (`hdmv_pgs_subtitle`) segment decoder (`PDS` 0x14, `ODS` 0x15, `PCS` 0x16).
 fn decode_pgs_packet(data: &[u8], fallback_canvas: (u32, u32), palette: &mut [u32; 256], obj_w: &mut u32, obj_h: &mut u32, rle_bytes: &mut Vec<u8>) -> Option<DecodedSubtitle> {
     let mut pos = 0usize;
@@ -2265,12 +2331,31 @@ fn decode_pgs_packet(data: &[u8], fallback_canvas: (u32, u32), palette: &mut [u3
             0x15 if seg.len() >= 7 => {
                 let seq_flag = seg[3];
                 if (seq_flag & 0x80) != 0 && seg.len() >= 11 {
-                    *obj_w = u16::from_be_bytes([seg[7], seg[8]]) as u32;
-                    *obj_h = u16::from_be_bytes([seg[9], seg[10]]) as u32;
+                    let w = u16::from_be_bytes([seg[7], seg[8]]) as u32;
+                    let h = u16::from_be_bytes([seg[9], seg[10]]) as u32;
+                    if w > MAX_SUB_DIM || h > MAX_SUB_DIM {
+                        *obj_w = 0;
+                        *obj_h = 0;
+                        rle_bytes.clear();
+                        continue;
+                    }
+                    *obj_w = w;
+                    *obj_h = h;
                     rle_bytes.clear();
-                    rle_bytes.extend_from_slice(&seg[11..]);
+                    let chunk = &seg[11..];
+                    if chunk.len() <= MAX_PGS_RLE_BYTES {
+                        rle_bytes.extend_from_slice(chunk);
+                    }
                 } else {
-                    rle_bytes.extend_from_slice(&seg[4..]);
+                    let chunk = &seg[4..];
+                    if rle_bytes.len().saturating_add(chunk.len()) <= MAX_PGS_RLE_BYTES {
+                        rle_bytes.extend_from_slice(chunk);
+                    } else {
+                        // Drop oversized corrupted continuation buffer instead of growing unboundedly.
+                        *obj_w = 0;
+                        *obj_h = 0;
+                        rle_bytes.clear();
+                    }
                 }
             }
             0x16 if seg.len() >= 11 => {
@@ -2296,16 +2381,25 @@ fn decode_pgs_packet(data: &[u8], fallback_canvas: (u32, u32), palette: &mut [u3
     if saw_pcs && pcs_objects == 0 {
         return Some(DecodedSubtitle { start_ms: 0, end_ms: 0, rects: Vec::new(), is_clear: true });
     }
-    if *obj_w == 0 || *obj_h == 0 || rle_bytes.is_empty() {
+    if *obj_w == 0 || *obj_h == 0 || *obj_w > MAX_SUB_DIM || *obj_h > MAX_SUB_DIM || rle_bytes.is_empty() {
         return None;
     }
     let indices = decode_pgs_rle(rle_bytes, *obj_w as usize, *obj_h as usize);
+    if indices.is_empty() {
+        return None;
+    }
     let rect = BitmapRect::from_paletted(obj_x, obj_y, *obj_w, *obj_h, canvas_w, canvas_h, &indices, *obj_w as usize, palette)?;
     Some(DecodedSubtitle { start_ms: 0, end_ms: 0, rects: vec![SubRect::Bitmap(rect)], is_clear: false })
 }
 
 fn decode_pgs_rle(rle: &[u8], w: usize, h: usize) -> Vec<u8> {
-    let mut out = vec![0u8; w * h];
+    if w == 0 || h == 0 || w > MAX_SUB_DIM as usize || h > MAX_SUB_DIM as usize {
+        return Vec::new();
+    }
+    let Some(total) = w.checked_mul(h) else {
+        return Vec::new();
+    };
+    let mut out = vec![0u8; total];
     let (mut x, mut y, mut i) = (0usize, 0usize, 0usize);
     while i < rle.len() && y < h {
         let b = rle[i];
@@ -2359,8 +2453,11 @@ fn decode_vobsub_packet(data: &[u8], fallback_canvas: (u32, u32)) -> Option<Deco
         let y = i32::from_le_bytes([data[8], data[9], data[10], data[11]]);
         let w = u32::from_le_bytes([data[12], data[13], data[14], data[15]]);
         let h = u32::from_le_bytes([data[16], data[17], data[18], data[19]]);
-        let need = (w * h) as usize;
-        if data.len() >= 20 + need {
+        if w == 0 || h == 0 || w > MAX_SUB_DIM || h > MAX_SUB_DIM {
+            return None;
+        }
+        let need = (w as usize).checked_mul(h as usize)?;
+        if data.len() >= 20usize.checked_add(need)? {
             let palette = [0x0000_0000, 0xFF00_0000, 0xFFFF_FFFF, 0xFFA7_8BFA];
             let rect = BitmapRect::from_paletted(x, y, w, h, fallback_canvas.0.max(720), fallback_canvas.1.max(576), &data[20..20 + need], w as usize, &palette)?;
             return Some(DecodedSubtitle { start_ms: 0, end_ms: 3000, rects: vec![SubRect::Bitmap(rect)], is_clear: false });
@@ -2429,5 +2526,40 @@ mod tests {
         pkt_bytes.extend_from_slice(&[2, 2, 2, 2, 3, 3, 3, 3]);
         let sub = sdec.decode(&MediaPacket::copy(&pkt_bytes)).expect("vobsub decoded");
         assert_eq!(sub.rects.len(), 1);
+    }
+
+    #[test]
+    fn rejects_oversized_pgs_and_vobsub_bitmaps_without_allocating() {
+        let mut pal = [0u32; 256];
+        pal[1] = 0xFFFF_FFFF;
+        let (mut w, mut h) = (0u32, 0u32);
+        let mut rle = Vec::new();
+        // ODS segment (0x15) declaring 65535x65535 must be rejected cleanly.
+        let mut ods = vec![0x15, 0x00, 12];
+        ods.extend_from_slice(&[0, 1, 0, 0x80, 0, 0, 1, 0xFF, 0xFF, 0xFF, 0xFF, 0x01]);
+        assert!(decode_pgs_packet(&ods, (1920, 1080), &mut pal, &mut w, &mut h, &mut rle).is_none());
+        assert_eq!((w, h), (0, 0));
+        assert!(decode_pgs_rle(&[1, 1], 65535, 65535).is_empty());
+
+        // VobSub packet whose w*h would overflow u32 must be rejected cleanly.
+        let mut bad_vob = Vec::from(&b"VOB1"[..]);
+        bad_vob.extend_from_slice(&0i32.to_le_bytes());
+        bad_vob.extend_from_slice(&0i32.to_le_bytes());
+        bad_vob.extend_from_slice(&65536u32.to_le_bytes());
+        bad_vob.extend_from_slice(&65536u32.to_le_bytes());
+        assert!(decode_vobsub_packet(&bad_vob, (720, 576)).is_none());
+    }
+
+    #[test]
+    fn corrupt_flac_subframe_wasted_bits_and_partition_order_do_not_panic() {
+        // Frame with bs_code=1 (192 samples), mono, 16-bit, subframe type FIXED order 2,
+        // and part_order=10 (num_parts=1024 > 192) must cleanly return None instead of panicking.
+        let bad_part = [0xFF, 0xF8, 0x1A, 0x08, 0x00, 0x00, 0x14, 0x00, 0x00, 0x00, 0x00, 0x28, 0x00, 0x00];
+        assert!(decode_flac_frame_full(&bad_part, 44_100, 1, 16, Some(0)).is_none());
+        // Huge wasted-bits unary run (wasted >= bps) must return None instead of shift-overflowing.
+        let mut bad_wasted = vec![0xFF, 0xF8, 0x1A, 0x08, 0x00, 0x00, 0x01]; // sub_type=0, wasted=1
+        bad_wasted.extend([0u8; 16]); // 128 zero bits -> wasted > 64
+        bad_wasted.push(0x80);
+        assert!(decode_flac_frame_full(&bad_wasted, 44_100, 1, 16, Some(0)).is_none());
     }
 }

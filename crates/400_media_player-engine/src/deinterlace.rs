@@ -176,19 +176,61 @@ fn bwdif_frame(prev: &RawVideoFrame, cur: &RawVideoFrame, next: &RawVideoFrame) 
                     dst[y * stride + x] = val.clamp(0, 255) as u8;
                 }
             } else {
+                // Full motion-adaptive edge-directed 5-tap bwdif for 10/12/16-bit surfaces.
+                let (shift, max_val): (u32, i32) = match cur.format() {
+                    Pixel::YUV420P10LE | Pixel::YUV422P10LE | Pixel::YUV444P10LE => (2, 1023),
+                    Pixel::YUV420P12LE | Pixel::YUV422P12LE | Pixel::YUV444P12LE => (4, 4095),
+                    _ => (8, 65535),
+                };
+                let edge_thr = 8 << shift;
+                let temp_thr = 6 << shift;
+                let comb_thr = 4 << shift;
+                let read16 = |buf: &[u8], row: usize, col: usize| -> i32 {
+                    let i = row * stride + col;
+                    i32::from(u16::from_le_bytes([buf[i], buf[i + 1]]))
+                };
                 for x in (0..stride).step_by(2) {
-                    let read16 = |buf: &[u8], row: usize| -> i32 {
-                        let i = row * stride + x;
-                        i32::from(u16::from_le_bytes([buf[i], buf[i + 1]]))
-                    };
-                    let c = read16(cur_d, y_m1);
-                    let e = read16(cur_d, y_p1);
-                    let f_m3 = read16(cur_d, y_m3);
-                    let f_p3 = read16(cur_d, y_p3);
-                    let lo = c.min(e);
-                    let hi = c.max(e);
-                    let val = ((-f_m3 + 9 * c + 9 * e - f_p3 + 8) >> 4).clamp(lo, hi).clamp(0, 65535) as u16;
-                    let bytes = val.to_le_bytes();
+                    let c = read16(cur_d, y_m1, x);
+                    let e = read16(cur_d, y_p1, x);
+                    let b = read16(cur_d, y, x);
+
+                    let mut spatial = (c + e + 1) >> 1;
+                    let mut lo = c.min(e);
+                    let mut hi = c.max(e);
+                    if x >= step && x + step + 1 < stride && (c - e).abs() > edge_thr {
+                        let c1 = read16(cur_d, y_m1, x - step);
+                        let e1 = read16(cur_d, y_p1, x + step);
+                        let c2 = read16(cur_d, y_m1, x + step);
+                        let e2 = read16(cur_d, y_p1, x - step);
+                        let d0 = (c - e).abs();
+                        let d1 = (c1 - e1).abs();
+                        let d2 = (c2 - e2).abs();
+                        if d1 < d0 && d1 <= d2 {
+                            spatial = (c1 + e1 + 1) >> 1;
+                            lo = lo.min(c1.min(e1));
+                            hi = hi.max(c1.max(e1));
+                        } else if d2 < d0 {
+                            spatial = (c2 + e2 + 1) >> 1;
+                            lo = lo.min(c2.min(e2));
+                            hi = hi.max(c2.max(e2));
+                        }
+                    }
+
+                    let f_m3 = read16(cur_d, y_m3, x);
+                    let f_p3 = read16(cur_d, y_p3, x);
+                    let bwdif_spatial = ((-f_m3 + 9 * c + 9 * e - f_p3 + 8) >> 4).clamp(lo, hi);
+
+                    let t_prev = read16(prev_d, y, x);
+                    let t_next = read16(next_d, y, x);
+                    let t_m2 = (read16(prev_d, y_m2, x) + read16(next_d, y_m2, x)) >> 1;
+                    let t_p2 = (read16(prev_d, y_p2, x) + read16(next_d, y_p2, x)) >> 1;
+                    let t_0 = (t_prev + t_next) >> 1;
+
+                    let temp_diff = (t_next - t_prev).abs() + (read16(next_d, y_m1, x) - read16(prev_d, y_m1, x)).abs() + (read16(next_d, y_p1, x) - read16(prev_d, y_p1, x)).abs();
+                    let comb_diff = (b - spatial).abs();
+
+                    let val = if temp_diff <= temp_thr && comb_diff <= comb_thr { ((-t_m2 + 4 * c + 2 * t_0 + 4 * e - t_p2 + 4) >> 3).clamp(lo, hi) } else { bwdif_spatial };
+                    let bytes = (val.clamp(0, max_val) as u16).to_le_bytes();
                     dst[y * stride + x] = bytes[0];
                     dst[y * stride + x + 1] = bytes[1];
                 }
@@ -444,5 +486,52 @@ mod tests {
         assert!(deint.active().is_some());
         deint.reset();
         assert!(deint.active().is_none());
+    }
+
+    #[test]
+    fn ten_bit_interlaced_pictures_are_motion_adaptively_deinterlaced() {
+        let mut deint = Deinterlacer::new();
+        let mut out = Vec::new();
+        for i in 0..5i64 {
+            let mut f = RawVideoFrame::new(Pixel::YUV420P10LE, 64, 64);
+            let stride = f.stride(0);
+            let x0 = 8 + 4 * i as usize;
+            for y in 0..64usize {
+                let bar = if y.is_multiple_of(2) { x0 } else { x0 + 6 };
+                for x in 0..64usize {
+                    let v: u16 = if x >= bar && x < bar + 16 { 940 } else { 64 };
+                    let b = v.to_le_bytes();
+                    f.data_mut(0)[y * stride + x * 2] = b[0];
+                    f.data_mut(0)[y * stride + x * 2 + 1] = b[1];
+                }
+            }
+            for p in 1..=2 {
+                for px in f.data_mut(p).as_chunks_mut::<2>().0 {
+                    *px = 512u16.to_le_bytes();
+                }
+            }
+            f.set_pts(Some(i * 40));
+            flag_interlaced(&mut f);
+            deint.push(Deinterlace::Auto, (1, 1000), f, &mut out);
+        }
+        deint.finish(&mut out);
+        assert_eq!(out.len(), 5);
+        assert!(out.iter().all(|f| !f.is_interlaced()));
+        // Verify odd lines in the deinterlaced 10-bit frame stay within valid 10-bit range and lose combing.
+        let mid = &out[2];
+        let stride = mid.stride(0);
+        let d = mid.data(0);
+        let read10 = |y: usize, x: usize| i32::from(u16::from_le_bytes([d[y * stride + x * 2], d[y * stride + x * 2 + 1]]));
+        let mut adj = 0u64;
+        let mut apart = 0u64;
+        for y in 2..62 {
+            for x in 0..64 {
+                let b = read10(y, x);
+                assert!((0..=1023).contains(&b));
+                adj += u64::from((b - read10(y - 1, x)).unsigned_abs() + (b - read10(y + 1, x)).unsigned_abs());
+                apart += u64::from((b - read10(y + 2, x)).unsigned_abs());
+            }
+        }
+        assert!((adj as f64 / (apart as f64 + 1.0)) < 2.0);
     }
 }

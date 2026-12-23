@@ -46,6 +46,7 @@ mod flv;
 mod fmp4;
 pub mod frame;
 mod gifanim;
+mod http;
 mod hwaccel;
 mod losslessfiles;
 mod mpeg12;

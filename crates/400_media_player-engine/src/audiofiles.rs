@@ -23,9 +23,13 @@ fn open_error(src: &str, reason: impl Into<String>) -> EngineError {
     EngineError::Open { input: src.to_owned(), reason: reason.into() }
 }
 
-fn build(reader: MediaReader, format: &str, pcm: &Pcm) -> ContainerInput {
+fn build(reader: MediaReader, src: &str, format: &str, pcm: &Pcm) -> Result<ContainerInput> {
     let frames = pcm.data_len / pcm.frame_bytes;
-    let per_packet = u64::from(pcm.sample_rate / 50).max(256);
+    if frames == 0 {
+        return Err(open_error(src, format!("{format} file contains no audio samples")));
+    }
+    let max_frames_per_pkt = ((16 << 20) / pcm.frame_bytes).max(1);
+    let per_packet = u64::from(pcm.sample_rate / 50).max(256).min(max_frames_per_pkt);
     let mut entries = Vec::new();
     let mut done = 0u64;
     while done < frames {
@@ -46,7 +50,7 @@ fn build(reader: MediaReader, format: &str, pcm: &Pcm) -> ContainerInput {
         ..Default::default()
     };
     let size = reader.len();
-    ContainerInput {
+    Ok(ContainerInput {
         format_name: format.into(),
         duration: Some(frames as f64 / f64::from(pcm.sample_rate)),
         start_time: 0.0,
@@ -62,7 +66,7 @@ fn build(reader: MediaReader, format: &str, pcm: &Pcm) -> ContainerInput {
         entries,
         cursor: 0,
         mkv_state: None,
-    }
+    })
 }
 
 // ---- Sun / NeXT .au ---------------------------------------------------------------------------------------
@@ -85,7 +89,7 @@ pub(crate) fn parse_au(reader: MediaReader, src: &str) -> Result<ContainerInput>
         27 => ("pcm_alaw", 8),
         other => return Err(open_error(src, format!("AU encoding {other} is not supported (only PCM and G.711)"))),
     };
-    if sample_rate == 0 || !(1..=64).contains(&channels) || offset < 24 {
+    if !(1..=768_000).contains(&sample_rate) || !(1..=64).contains(&channels) || offset < 24 {
         return Err(open_error(src, "invalid AU header"));
     }
     let file_len = reader.len();
@@ -93,7 +97,7 @@ pub(crate) fn parse_au(reader: MediaReader, src: &str) -> Result<ContainerInput>
     // 0xFFFFFFFF: the writer did not know the length (a stream).
     let data_len = if size == u32::MAX { available } else { u64::from(size).min(available) };
     let frame_bytes = u64::from(channels) * u64::from(bits / 8);
-    Ok(build(reader, "au", &Pcm { codec, bits, sample_rate, channels: channels as u16, frame_bytes, data_offset: offset, data_len: data_len - data_len % frame_bytes }))
+    build(reader, src, "au", &Pcm { codec, bits, sample_rate, channels: channels as u16, frame_bytes, data_offset: offset, data_len: data_len - data_len % frame_bytes })
 }
 
 // ---- Apple CAF --------------------------------------------------------------------------------------------
@@ -161,11 +165,12 @@ pub(crate) fn parse_caf(reader: MediaReader, src: &str) -> Result<ContainerInput
     }
     let bits = if matches!(name.as_str(), "ulaw" | "alaw") { 8 } else { bits as u16 };
     // `bytes per packet` is the size of one sample frame for uncompressed audio.
-    let frame_bytes = if bytes_per_packet > 0 { u64::from(bytes_per_packet) } else { u64::from(channels) * u64::from(bits / 8) };
-    if frame_bytes == 0 {
+    let min_frame_bytes = u64::from(channels) * u64::from(bits / 8);
+    let frame_bytes = if bytes_per_packet > 0 { u64::from(bytes_per_packet) } else { min_frame_bytes };
+    if frame_bytes < min_frame_bytes || frame_bytes == 0 || frame_bytes > 1024 {
         return Err(open_error(src, "invalid CAF audio description"));
     }
-    Ok(build(reader, "caf", &Pcm { codec, bits, sample_rate: sample_rate as u32, channels: channels as u16, frame_bytes, data_offset: offset, data_len: len - len % frame_bytes }))
+    build(reader, src, "caf", &Pcm { codec, bits, sample_rate: sample_rate as u32, channels: channels as u16, frame_bytes, data_offset: offset, data_len: len - len % frame_bytes })
 }
 
 #[cfg(test)]
@@ -240,5 +245,13 @@ mod tests {
     fn caf_with_another_codec_is_refused_by_name() {
         let e = parse_caf(MediaReader::from_vec(caf(b"alac", 0, 0, 2, 0, 44_100.0, &[0; 100], 104)), "t.caf").unwrap_err();
         assert!(e.to_string().contains("'alac'"), "{e}");
+    }
+
+    #[test]
+    fn invalid_rates_empty_payloads_and_huge_caf_frames_are_rejected() {
+        assert!(parse_au(MediaReader::from_vec(au(3, u32::MAX, 2, &[0; 16])), "bad.au").is_err());
+        assert!(parse_au(MediaReader::from_vec(au(3, 48_000, 2, &[])), "empty.au").is_err());
+        assert!(parse_caf(MediaReader::from_vec(caf(b"lpcm", 2, u32::MAX, 2, 16, 48_000.0, &[0; 16], 20)), "bad.caf").is_err());
+        assert!(parse_caf(MediaReader::from_vec(caf(b"lpcm", 2, 4, 2, 16, 48_000.0, &[], 4)), "empty.caf").is_err());
     }
 }

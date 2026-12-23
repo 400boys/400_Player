@@ -218,12 +218,12 @@ pub(crate) struct Renderer {
     fade_step: f32,
     anchored: bool,
     tap: Option<Producer<f32>>,
-    /// Mono mix handed to the spectrum tap.
-    mono: Vec<f32>,
-    /// Stereo mix produced for the device callback.
+    /// Stereo mix buffer pre-allocated for the device callback (never reallocated on the RT thread).
     out_buf: Vec<f32>,
     /// Epoch whose final block has been consumed (an empty ring afterwards is not an underrun).
     eof_done_epoch: u32,
+    /// Last epoch rendered, used to flush DSP filter/look-ahead state on seeks.
+    last_epoch: u32,
     rate: f64,
 }
 
@@ -233,6 +233,7 @@ pub(crate) fn make_pair(shared: Arc<AudioShared>, ring_frames: usize, tap: Optio
     let (sp, sc) = RingBuffer::new(ring_frames * 2);
     let (mp, mc) = RingBuffer::new(512);
     let rate = shared.sample_rate;
+    let initial_epoch = shared.epoch.load(Ordering::Acquire);
     let link = AudioLink { samples: sp, marks: mp, capacity_frames: ring_frames };
     let renderer = Renderer {
         eq: Equalizer::new(rate),
@@ -246,9 +247,9 @@ pub(crate) fn make_pair(shared: Arc<AudioShared>, ring_frames: usize, tap: Optio
         samples: sc,
         marks: mc,
         tap,
-        mono: Vec::with_capacity(8192),
-        out_buf: Vec::with_capacity(16384),
+        out_buf: vec![0.0; 16384],
         eof_done_epoch: 0,
+        last_epoch: initial_epoch,
         rate: f64::from(rate),
         shared,
     };
@@ -348,6 +349,13 @@ impl Renderer {
         let epoch = sh.epoch.load(Ordering::Acquire);
         let gate = sh.gate.load(Ordering::Acquire);
 
+        // Flush DSP filter and look-ahead buffers on seek so pre-seek audio never leaks.
+        if epoch != self.last_epoch {
+            self.eq.reset();
+            self.night.reset();
+            self.last_epoch = epoch;
+        }
+
         // A block that was half played when a seek happened is dropped.
         if self.cur.as_ref().is_some_and(|c| c.epoch != epoch) {
             let left = self.cur.take().map_or(0, |c| c.left as usize);
@@ -437,9 +445,13 @@ impl Renderer {
             if sh.spectrum_on.load(Ordering::Relaxed)
                 && let Some(tap) = self.tap.as_mut()
             {
-                self.mono.clear();
-                self.mono.extend(audible.as_chunks::<2>().0.iter().map(|f| 0.5 * (f[0] + f[1])));
-                let _ = tap.push_partial_slice(&self.mono);
+                let mut mono_chunk = [0.0f32; 512];
+                for frames_chunk in audible.as_chunks::<2>().0.chunks(mono_chunk.len()) {
+                    for (dst, f) in mono_chunk.iter_mut().zip(frames_chunk.iter()) {
+                        *dst = 0.5 * (f[0] + f[1]);
+                    }
+                    let _ = tap.push_partial_slice(&mono_chunk[..frames_chunk.len()]);
+                }
             }
             let mut vg = self.vol_gain;
             let vstep = (vt - vg) / written as f32;
@@ -471,37 +483,48 @@ impl Renderer {
     }
 
     /// Device callback body for any sample type / channel count.
+    ///
+    /// Processes the buffer in chunks fitting inside the pre-allocated `out_buf` so the real-time
+    /// audio thread never allocates on the heap even for unusually large OS buffer sizes.
     fn callback<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T], channels: usize, floor_latency: Duration, info: &cpal::OutputCallbackInfo) {
+        let ch = channels.max(1);
         let ts = info.timestamp();
         let reported = ts.playback.duration_since(ts.callback);
-        let frames = data.len() / channels.max(1);
-        let period = Duration::from_secs_f64(frames as f64 / self.rate);
+        let total_frames = data.len() / ch;
+        let period = Duration::from_secs_f64(total_frames as f64 / self.rate);
         // Some backends report no latency at all; a buffer is never heard sooner than one period.
         let latency = reported.max(period).max(floor_latency).min(Duration::from_millis(500));
         let mut stereo = std::mem::take(&mut self.out_buf);
-        stereo.clear();
-        stereo.resize(frames * 2, 0.0);
-        self.render_stereo(&mut stereo, latency.as_nanos() as u64);
-        match channels {
-            2 => {
-                for (d, s) in data.iter_mut().zip(stereo.iter()) {
-                    *d = T::from_sample(*s);
+        let max_chunk_frames = (stereo.len() / 2).max(1);
+        let mut done_frames = 0usize;
+        while done_frames < total_frames {
+            let chunk_frames = (total_frames - done_frames).min(max_chunk_frames);
+            let slice = &mut stereo[..chunk_frames * 2];
+            let chunk_offset_ns = (done_frames as f64 / self.rate * 1e9) as u64;
+            self.render_stereo(slice, latency.as_nanos() as u64 + chunk_offset_ns);
+            let out_slice = &mut data[done_frames * ch..(done_frames + chunk_frames) * ch];
+            match ch {
+                2 => {
+                    for (d, s) in out_slice.iter_mut().zip(slice.iter()) {
+                        *d = T::from_sample(*s);
+                    }
                 }
-            }
-            1 => {
-                for (d, f) in data.iter_mut().zip(stereo.as_chunks::<2>().0.iter()) {
-                    *d = T::from_sample(0.5 * (f[0] + f[1]));
+                1 => {
+                    for (d, f) in out_slice.iter_mut().zip(slice.as_chunks::<2>().0.iter()) {
+                        *d = T::from_sample(0.5 * (f[0] + f[1]));
+                    }
                 }
-            }
-            n => {
-                for (d, f) in data.chunks_exact_mut(n).zip(stereo.as_chunks::<2>().0.iter()) {
-                    d[0] = T::from_sample(f[0]);
-                    d[1] = T::from_sample(f[1]);
-                    for x in &mut d[2..] {
-                        *x = T::EQUILIBRIUM;
+                n => {
+                    for (d, f) in out_slice.chunks_exact_mut(n).zip(slice.as_chunks::<2>().0.iter()) {
+                        d[0] = T::from_sample(f[0]);
+                        d[1] = T::from_sample(f[1]);
+                        for x in &mut d[2..] {
+                            *x = T::EQUILIBRIUM;
+                        }
                     }
                 }
             }
+            done_frames += chunk_frames;
         }
         self.out_buf = stereo;
     }

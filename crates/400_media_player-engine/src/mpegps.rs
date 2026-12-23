@@ -29,10 +29,15 @@ pub(crate) fn detect(probe: &[u8]) -> bool {
 
 /// Bytes of a read range, as one buffer: the concatenation of the file ranges `segments`.
 pub(crate) fn gather(reader: &MediaReader, segments: &[(u64, u32)]) -> Vec<u8> {
-    let total: usize = segments.iter().map(|&(_, n)| n as usize).sum();
+    const MAX_GATHER_BYTES: usize = 64 << 20;
+    let total = segments.iter().try_fold(0usize, |acc, &(_, n)| acc.checked_add(n as usize)).unwrap_or(MAX_GATHER_BYTES).min(MAX_GATHER_BYTES);
     let mut out = Vec::with_capacity(total);
     for &(offset, len) in segments {
-        out.extend_from_slice(&reader.read_vec_at(offset, len as usize));
+        let remain = MAX_GATHER_BYTES.saturating_sub(out.len());
+        if remain == 0 {
+            break;
+        }
+        out.extend_from_slice(&reader.read_vec_at(offset, (len as usize).min(remain)));
     }
     out
 }
@@ -52,13 +57,13 @@ impl<'a> Window<'a> {
 
     /// Up to `n` bytes at `pos` (fewer at the end of the file).
     pub(crate) fn get(&mut self, pos: u64, n: usize) -> &[u8] {
-        let have_end = self.start + self.buf.len() as u64;
-        if pos < self.start || (pos + n as u64 > have_end && have_end < self.file_len) {
+        let have_end = self.start.saturating_add(self.buf.len() as u64);
+        if pos < self.start || (pos.saturating_add(n as u64) > have_end && have_end < self.file_len) {
             self.buf = self.reader.read_vec_at(pos, n.max(1 << 20));
             self.start = pos;
         }
         let off = (pos.saturating_sub(self.start) as usize).min(self.buf.len());
-        &self.buf[off..(off + n).min(self.buf.len())]
+        &self.buf[off..off.saturating_add(n).min(self.buf.len())]
     }
 
     /// Position of the next `00 00 01 xx` at or after `from` for which `wanted(xx)`.
@@ -384,8 +389,25 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
                 if let Some((pts, _dts, hlen)) = pes_header(&body) {
                     let payload_at = pos + 6 + hlen as u64;
                     if payload_at < end {
-                        let payload = w.get(payload_at, (end - payload_at) as usize).to_vec();
-                        feed(&mut streams, &mut tracks, &mut entries, sid, payload_at, &payload, pts);
+                        const CHUNK: u64 = 256 * 1024;
+                        if (0xE0..=0xEF).contains(&sid) && end - payload_at > CHUNK {
+                            // Stream large unbounded video PES packets in chunks to keep RAM bounded.
+                            let mut cur = payload_at;
+                            let mut first_pts = pts;
+                            while cur < end {
+                                let take = (end - cur).min(CHUNK) as usize;
+                                let payload = w.get(cur, take).to_vec();
+                                if payload.is_empty() {
+                                    break;
+                                }
+                                feed(&mut streams, &mut tracks, &mut entries, sid, cur, &payload, first_pts.take());
+                                cur += payload.len() as u64;
+                            }
+                        } else {
+                            let take = (end - payload_at).min(4 << 20) as usize;
+                            let payload = w.get(payload_at, take).to_vec();
+                            feed(&mut streams, &mut tracks, &mut entries, sid, payload_at, &payload, pts);
+                        }
                     }
                 }
                 pos = next;

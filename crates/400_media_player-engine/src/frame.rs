@@ -656,23 +656,38 @@ impl RawVideoFrame {
         }
     }
 
-    /// Scales the frame to `tw` × `th` RGBA8 using area/box averaging.
+    /// Scales the frame to `tw` × `th` RGBA8 using anti-aliased area/box averaging.
     pub fn scale_to_rgba(&self, tw: u32, th: u32, color: ColorInfo) -> Option<RgbaImage> {
         if self.width == 0 || self.height == 0 || tw == 0 || th == 0 {
             return None;
         }
-        let mut data = vec![0u8; (tw * th * 4) as usize];
+        let mut data = vec![0u8; (tw as usize).checked_mul(th as usize)?.checked_mul(4)?];
         for ty in 0..th {
             let y0 = (u64::from(ty) * u64::from(self.height) / u64::from(th)) as u32;
             let y1 = ((u64::from(ty + 1) * u64::from(self.height)).div_ceil(u64::from(th)) as u32).max(y0 + 1).min(self.height);
-            let sy = y0 + (y1 - y0) / 2;
+            // Subsample uniformly when a single output pixel spans a huge box (e.g. 4K/8K -> 160px).
+            let y_step = ((y1 - y0) / 4).max(1);
             for tx in 0..tw {
                 let x0 = (u64::from(tx) * u64::from(self.width) / u64::from(tw)) as u32;
                 let x1 = ((u64::from(tx + 1) * u64::from(self.width)).div_ceil(u64::from(tw)) as u32).max(x0 + 1).min(self.width);
-                let sx = x0 + (x1 - x0) / 2;
-                let px = self.sample_rgba(sx, sy, color);
+                let x_step = ((x1 - x0) / 4).max(1);
+                let (mut r, mut g, mut b, mut count) = (0u32, 0u32, 0u32, 0u32);
+                let mut sy = y0;
+                while sy < y1 {
+                    let mut sx = x0;
+                    while sx < x1 {
+                        let px = self.sample_rgba(sx, sy, color);
+                        r += u32::from(px[0]);
+                        g += u32::from(px[1]);
+                        b += u32::from(px[2]);
+                        count += 1;
+                        sx += x_step;
+                    }
+                    sy += y_step;
+                }
+                let count = count.max(1);
                 let off = ((ty * tw + tx) * 4) as usize;
-                data[off..off + 4].copy_from_slice(&[px[0], px[1], px[2], 255]);
+                data[off..off + 4].copy_from_slice(&[((r + count / 2) / count) as u8, ((g + count / 2) / count) as u8, ((b + count / 2) / count) as u8, 255]);
             }
         }
         Some(RgbaImage { width: tw, height: th, data })

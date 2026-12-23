@@ -51,27 +51,32 @@ pub(crate) fn layout(codec: &str, bits_per_sample: u16) -> Option<Layout> {
 }
 
 /// Bytes of one picture of `w`x`h` in this layout (without the padding of bitmaps' rows).
-fn picture_len(l: Layout, w: usize, h: usize) -> usize {
+fn picture_len(l: Layout, w: usize, h: usize) -> Option<usize> {
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     match l {
-        Layout::Planar420 { .. } => w * h + 2 * cw * ch,
-        Layout::SemiPlanar420 { .. } => w * h + 2 * cw * ch,
-        Layout::Packed422 { .. } => 2 * w.next_multiple_of(2) * h,
-        Layout::Gray => w * h,
-        Layout::Bitmap { bits } => bitmap_stride(w, bits) * h,
+        Layout::Planar420 { .. } | Layout::SemiPlanar420 { .. } => w.checked_mul(h)?.checked_add(cw.checked_mul(ch)?.checked_mul(2)?),
+        Layout::Packed422 { .. } => w.checked_add(1).map(|v| v & !1)?.checked_mul(2)?.checked_mul(h),
+        Layout::Gray => w.checked_mul(h),
+        Layout::Bitmap { bits } => bitmap_stride(w, bits)?.checked_mul(h),
     }
 }
 
 /// Bytes of one bitmap row: padded to 32 bits.
-fn bitmap_stride(w: usize, bits: u16) -> usize {
-    (w * usize::from(bits.div_ceil(8) * 8).max(8)).div_ceil(32) * 4
+fn bitmap_stride(w: usize, bits: u16) -> Option<usize> {
+    let bpp = usize::from(bits.div_ceil(8) * 8).max(8);
+    w.checked_mul(bpp)?.checked_add(31).map(|v| (v / 32) * 4)
 }
 
 /// Decodes one picture. `bottom_up`: a bitmap whose first row is the lowest one.
 pub(crate) fn decode(stream: &StreamDesc, data: &[u8], pts: Option<i64>) -> Option<RawVideoFrame> {
+    const MAX_RAW_DIM: usize = 16_384;
+    const MAX_RAW_PIXELS: usize = 134_217_728;
     let l = layout(&stream.codec, stream.bits_per_sample)?;
     let (w, h) = (stream.width as usize, stream.height as usize);
-    if w == 0 || h == 0 || data.len() < picture_len(l, w, h) {
+    if w == 0 || h == 0 || w > MAX_RAW_DIM || h > MAX_RAW_DIM || w.checked_mul(h).is_none_or(|px| px > MAX_RAW_PIXELS) {
+        return None;
+    }
+    if data.len() < picture_len(l, w, h)? {
         return None;
     }
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
@@ -117,7 +122,7 @@ pub(crate) fn decode(stream: &StreamDesc, data: &[u8], pts: Option<i64>) -> Opti
             copy_plane(&mut frame, 0, &data[..w * h], w, h);
         }
         Layout::Bitmap { bits } => {
-            let stride = bitmap_stride(w, bits);
+            let stride = bitmap_stride(w, bits)?;
             let alpha = bits == 32;
             frame = RawVideoFrame::new(if alpha { Pixel::RGBA } else { Pixel::RGB24 }, stream.width, stream.height);
             let fs = frame.stride(0);
@@ -220,6 +225,7 @@ mod tests {
     fn short_or_unknown_packets_are_refused() {
         assert!(decode(&stream("i420", 4, 2, 12), &[0; 11], None).is_none());
         assert!(decode(&stream("avc1", 4, 2, 12), &[0; 64], None).is_none());
+        assert!(decode(&stream("i420", 65_535, 65_535, 12), &[0; 64], None).is_none());
         assert_eq!(layout("y800", 8), Some(Layout::Gray));
         assert_eq!(layout("bi_rgb", 8), None);
     }

@@ -130,7 +130,10 @@ impl Mpeg12 {
         let mut k = 0i64;
         for i in 0..scan.len().saturating_sub(3) {
             if scan[i..i + 4] == PICTURE {
-                self.pictures.push_back((base + i as u64, pts.map(|p| p + k * step)));
+                self.pictures.push_back((base + i as u64, pts.map(|p| p.saturating_add(k.saturating_mul(step)))));
+                if self.pictures.len() > 4096 {
+                    self.pictures.pop_front();
+                }
                 k += 1;
             }
         }
@@ -196,6 +199,9 @@ pub(crate) fn sample_aspect(code: u8, width: usize, height: usize, mpeg2: bool) 
         }
         let (n, d) = d2q(1.0 / r, 255);
         return (n != d).then_some((n as i32, d as i32));
+    }
+    if width == 0 || height == 0 {
+        return None;
     }
     let (dar_w, dar_h) = match code {
         2 => (4, 3),

@@ -43,8 +43,9 @@ enum Amf {
 fn amf_str(b: &mut &[u8], long: bool) -> Option<String> {
     let n = if long { 4 } else { 2 };
     let len = b.get(..n)?.iter().fold(0usize, |v, &x| (v << 8) | usize::from(x));
-    let s = b.get(n..n + len)?;
-    *b = &b[n + len..];
+    let end = n.checked_add(len)?;
+    let s = b.get(n..end)?;
+    *b = &b[end..];
     Some(String::from_utf8_lossy(s).into_owned())
 }
 
@@ -72,7 +73,7 @@ fn amf_value(b: &mut &[u8], depth: u32) -> Option<Amf> {
                 *b = b.get(4..)?; // approximate count: the end marker is what counts
             }
             let mut props = Vec::new();
-            loop {
+            for _ in 0..4096 {
                 if b.len() >= 3 && b[0] == 0 && b[1] == 0 && b[2] == 9 {
                     *b = &b[3..];
                     break;
@@ -189,12 +190,13 @@ fn video_size_from_config(codec: &str, extra: &[u8]) -> Option<(u32, u32)> {
 }
 
 fn snap_fps(fps: f64) -> (u32, u32) {
+    let fps = if fps.is_finite() { fps.clamp(0.1, 1000.0) } else { 25.0 };
     for (n, d) in [(24_000, 1001), (30_000, 1001), (60_000, 1001), (120_000, 1001)] {
         if (fps - f64::from(n) / f64::from(d)).abs() < 0.005 {
             return (n, d);
         }
     }
-    if (fps - fps.round()).abs() < 0.005 { (fps.round() as u32, 1) } else { ((fps * 1000.0).round() as u32, 1000) }
+    if (fps - fps.round()).abs() < 0.005 { (fps.round().max(1.0) as u32, 1) } else { ((fps * 1000.0).round().max(1.0) as u32, 1000) }
 }
 
 // -------------------------------------------------------------------------------------------------
@@ -443,12 +445,13 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
     let has = |s: usize| entries.iter().any(|e| e.stream_index == s);
     let video_index = has(0).then_some(0usize);
     if let Some(i) = video_index {
-        let size = video
-            .size
-            .or_else(|| video_size_from_config(&video.codec, &video.extra))
-            .or_else(|| Some((prop_num(&meta, "width")? as u32, prop_num(&meta, "height")? as u32)).filter(|&(w, h)| w > 0 && h > 0));
+        let size = video.size.or_else(|| video_size_from_config(&video.codec, &video.extra)).or_else(|| {
+            let w = prop_num(&meta, "width").filter(|&v| v <= 65_536.0)? as u32;
+            let h = prop_num(&meta, "height").filter(|&v| v <= 65_536.0)? as u32;
+            (w > 0 && h > 0).then_some((w, h))
+        });
         let (width, height) = size.unwrap_or((0, 0));
-        let fps = prop_num(&meta, "framerate").map(snap_fps);
+        let fps = prop_num(&meta, "framerate").filter(|&v| v <= 1000.0).map(snap_fps);
         streams.push(StreamDesc {
             index: i,
             kind: MediaKind::Video,
@@ -457,7 +460,7 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
             width,
             height,
             fps,
-            bit_rate: prop_num(&meta, "videodatarate").map(|k| (k * 1000.0) as u64),
+            bit_rate: prop_num(&meta, "videodatarate").filter(|&v| v <= 1e9).map(|k| (k * 1000.0) as u64),
             extra_data: video.extra.clone(),
             ..Default::default()
         });
@@ -493,7 +496,7 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
             channels,
             sample_rate: rate,
             bits_per_sample: sound.bits,
-            bit_rate: prop_num(&meta, "audiodatarate").map(|k| (k * 1000.0) as u64),
+            bit_rate: prop_num(&meta, "audiodatarate").filter(|&v| v <= 1e9).map(|k| (k * 1000.0) as u64),
             extra_data: audio.extra.clone(),
             ..Default::default()
         });
@@ -672,5 +675,15 @@ mod tests {
         f.truncate(f.len() - 7);
         let c = parse(MediaReader::from_vec(f), "x").unwrap();
         assert_eq!(c.entries.len(), 1);
+    }
+
+    #[test]
+    fn extreme_metadata_numbers_and_corrupt_amf_lengths_are_guarded() {
+        let t = vec![tag(18, 0, &amf_meta(&[("width", 1e30), ("height", 1e30), ("framerate", 1e12)])), tag(9, 0, &[0x12, 1, 2, 3])];
+        let c = parse(MediaReader::from_vec(file(&t)), "x").unwrap();
+        assert_eq!((c.streams[0].width, c.streams[0].height), (0, 0));
+        assert!(c.streams[0].fps.is_none());
+        // Long string with u32::MAX length must not panic.
+        assert!(parse_metadata(&[12, 0xFF, 0xFF, 0xFF, 0xFF]).is_empty());
     }
 }

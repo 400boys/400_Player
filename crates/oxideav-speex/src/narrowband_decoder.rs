@@ -489,12 +489,8 @@ impl NarrowbandDecoder {
                 }
             }
             for n in 0..SUBFRAME_SAMPLES {
-                // Clamp the adaptive-codebook contribution to signed 16-bit
-                // signal range before adding innovation, matching libspeex's
-                // saturated pitch predictor (spx_word16_t) and preventing
-                // multi-frame LPC pitch-loop runaway above +/-32768.
                 let c = g * f64::from(shape[n]) / 32.0;
-                self.exc[base + n] = p[n].clamp(-32768.0, 32767.0) + c;
+                self.exc[base + n] = p[n] + c;
                 self.last_frame_innovation[sf * SUBFRAME_SAMPLES + n] = c as f32;
             }
         }

@@ -253,7 +253,10 @@ impl Worker {
     fn present(&mut self, frame: RawVideoFrame) -> bool {
         let dur = self.p.frame_dur;
         let pts = match frame.timestamp() {
-            Some(t) => t as f64 * self.p.time_base - self.p.start_offset,
+            Some(t) => {
+                let v = t as f64 * self.p.time_base - self.p.start_offset;
+                if v.is_finite() { v } else { self.last_pts.map_or(0.0, |l| l + dur) }
+            }
             None => self.last_pts.map_or(0.0, |l| l + dur),
         };
         self.last_pts = Some(pts);
@@ -272,7 +275,8 @@ impl Worker {
         }
         let sar = {
             let r = frame.aspect_ratio();
-            if r.0 > 0 && r.1 > 0 { r.0 as f32 / r.1 as f32 } else { self.p.stream_sar }
+            let raw = if r.0 > 0 && r.1 > 0 { r.0 as f32 / r.1 as f32 } else { self.p.stream_sar };
+            if raw.is_finite() && raw > 0.0 { raw.clamp(0.1, 10.0) } else { 1.0 }
         };
         let (out, native) = match plan(frame.format(), self.p.allow_16bit) {
             Plan::Direct(n) => (None, n),

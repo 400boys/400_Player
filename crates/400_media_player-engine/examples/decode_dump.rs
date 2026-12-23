@@ -1,4 +1,4 @@
-//! Diagnostic stream dumper: `decode_dump <file> <video|audio> [max_errors]`
+//! TEMPORARY diagnostic: `decode_dump <file> <video|audio> [max_errors]`
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 

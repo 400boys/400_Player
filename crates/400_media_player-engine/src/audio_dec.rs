@@ -58,11 +58,11 @@ struct Resampler {
 
 impl Resampler {
     fn new(f: &RawAudioFrame, out_rate: u32) -> Self {
-        Self { channels: f.channels.max(1), in_rate: f.sample_rate.max(8000), out_rate: out_rate.max(8000), frac_pos: 0.0, hist: [(0.0, 0.0); 2], has_hist: false }
+        Self { channels: f.channels.max(1), in_rate: f.sample_rate.max(1), out_rate: out_rate.max(1), frac_pos: 0.0, hist: [(0.0, 0.0); 2], has_hist: false }
     }
 
     fn matches(&self, f: &RawAudioFrame) -> bool {
-        self.channels == f.channels.max(1) && self.in_rate == f.sample_rate.max(8000)
+        self.channels == f.channels.max(1) && self.in_rate == f.sample_rate.max(1)
     }
 
     fn convert(&mut self, f: Option<&RawAudioFrame>, out: &mut Vec<f32>) {
@@ -74,9 +74,9 @@ impl Resampler {
         }
         const C_707: f32 = std::f32::consts::FRAC_1_SQRT_2;
         const LFE_GAIN: f32 = 0.316_227_76; // -10 dB
-        // Headroom factor for 5.1 / 7.1 ITU-R BS.775 fold-down so full-scale multi-channel peaks do not clip.
-        const NORM_51: f32 = 1.0 / (1.0 + C_707 + C_707);
-        const NORM_71: f32 = 1.0 / (1.0 + C_707 + 2.0 * 0.5);
+        // Headroom factor for 5.1 / 7.1 ITU-R BS.775 fold-down (including LFE) so full-scale peaks do not clip.
+        const NORM_51: f32 = 1.0 / (1.0 + C_707 + C_707 + LFE_GAIN);
+        const NORM_71: f32 = 1.0 / (1.0 + C_707 + 2.0 * 0.5 + LFE_GAIN);
 
         let raw_pair = |idx: usize| -> (f32, f32) {
             let base = idx.min(in_frames - 1) * ch;
@@ -146,7 +146,7 @@ impl Resampler {
             return;
         }
 
-        let step = f64::from(self.in_rate) / f64::from(self.out_rate);
+        let step = (f64::from(self.in_rate) / f64::from(self.out_rate)).max(0.02);
         let hist = self.hist;
         // When downsampling significantly (e.g. 96/192 kHz -> 48 kHz), apply a 3-tap [0.25, 0.5, 0.25]
         // anti-aliasing low-pass kernel before evaluating the 4-point Hermite cubic interpolator.
@@ -250,7 +250,7 @@ impl Worker {
 
     fn handle(&mut self, f: &RawAudioFrame) -> bool {
         let rate = f64::from(self.p.out_rate);
-        let pts = f.pts.map(|t| t as f64 * self.p.time_base - self.p.start_offset).or(self.expected).unwrap_or(0.0);
+        let pts = f.pts.map(|t| t as f64 * self.p.time_base - self.p.start_offset).filter(|t| t.is_finite()).or(self.expected).unwrap_or(0.0);
         if self.resampler.as_ref().is_none_or(|r| !r.matches(f)) {
             self.resampler = Some(Resampler::new(f, self.p.out_rate));
         }
@@ -414,7 +414,14 @@ mod tests {
         r51.convert(Some(&f51), &mut out51);
         assert_eq!(out51.len(), 2);
         assert!((out51[0] - out51[1]).abs() < 1e-6);
-        assert!(out51[0] > 0.8 && out51[0] <= 1.15, "5.1 peak = {}", out51[0]);
+        assert!(out51[0] > 0.99 && out51[0] <= 1.0001, "5.1 peak = {}", out51[0]);
+
+        // 7.1 full-scale on all channels must not clip above 1.0
+        let f71_full = RawAudioFrame { samples: vec![1.0; 8], channels: 8, sample_rate: 48_000, pts: Some(0) };
+        let mut r71_full = Resampler::new(&f71_full, 48_000);
+        let mut out71_full = Vec::new();
+        r71_full.convert(Some(&f71_full), &mut out71_full);
+        assert!(out71_full[0] > 0.99 && out71_full[0] <= 1.0001, "7.1 peak = {}", out71_full[0]);
 
         // 7.1 center-only signal routes equally to L and R
         let f71 = RawAudioFrame { samples: vec![0.0, 0.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0], channels: 8, sample_rate: 48_000, pts: Some(0) };

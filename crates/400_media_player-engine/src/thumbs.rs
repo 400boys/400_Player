@@ -200,7 +200,13 @@ fn run(job: Job) {
         if job.stop.load(Ordering::Relaxed) {
             return;
         }
-        while job.shared.state() == crate::shared::PlayState::Playing && job.shared.frames.len() < 16 {
+        while job.shared.state() == crate::shared::PlayState::Playing && !job.shared.frames.drained() {
+            let (len, cap) = job.shared.frames.len_and_capacity();
+            // Scale the back-pressure threshold with queue capacity so 4K/8K queues (cap 6..12) do not starve thumbnails.
+            let threshold = (cap / 2).clamp(2, 16);
+            if len >= threshold {
+                break;
+            }
             if job.stop.load(Ordering::Relaxed) {
                 return;
             }
@@ -477,8 +483,8 @@ pub fn extract_media_preview(source: &str, target_sec: f64, stop: Arc<AtomicBool
     let duration = info.duration.unwrap_or(0.0);
     let title = info.display_title();
 
-    // 1. Check for audio cover art
-    if let Some(cover) = crate::probe::cover_art(&input) {
+    // 1. Check for audio cover art (scaled to THUMB_BOX so library cards stay compact in VRAM)
+    if let Some(cover) = input.cover_art_bytes.as_deref().and_then(|b| crate::probe::decode_bounded_image(b, THUMB_BOX)) {
         return Some(MediaPreview { image: Some(cover), duration, title });
     }
 

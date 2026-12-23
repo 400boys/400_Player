@@ -58,28 +58,35 @@ struct Layout {
     info: Vec<(String, String)>,
 }
 
-fn walk(w: &mut Window, from: u64, to: u64, layout: &mut Layout) {
+const MAX_WALK_DEPTH: usize = 16;
+const MAX_IDX1_BYTES: u64 = 64 << 20;
+const MAX_AUDIO_CHUNK_BYTES: u32 = 16 << 20;
+
+fn walk(w: &mut Window, from: u64, to: u64, layout: &mut Layout, depth: usize) {
+    if depth >= MAX_WALK_DEPTH {
+        return;
+    }
     let mut p = from;
-    while p + 8 <= to {
+    while p.saturating_add(8) <= to {
         let head = w.get(p, 12).to_vec();
         if head.len() < 8 {
             break;
         }
         let (id, size) = ([head[0], head[1], head[2], head[3]], u64::from(u32le(&head, 4)));
-        let data = p + 8;
-        let end = (data + size).min(to);
-        let next = data + size + (size & 1);
+        let data = p.saturating_add(8);
+        let end = data.saturating_add(size).min(to);
+        let next = data.saturating_add(size).saturating_add(size & 1);
         if &id == b"LIST" && head.len() >= 12 {
             let list = [head[8], head[9], head[10], head[11]];
             match &list {
-                b"hdrl" | b"odml" => walk(w, data + 4, end, layout),
+                b"hdrl" | b"odml" => walk(w, data.saturating_add(4), end, layout, depth + 1),
                 b"strl" => {
                     let mut strl = Strl::default();
-                    read_strl(w, data + 4, end, &mut strl);
+                    read_strl(w, data.saturating_add(4), end, &mut strl);
                     layout.strls.push(strl);
                 }
-                b"INFO" => read_info(w, data + 4, end, &mut layout.info),
-                b"movi" => layout.movi.push((data + 4, end)),
+                b"INFO" => read_info(w, data.saturating_add(4), end, &mut layout.info),
+                b"movi" => layout.movi.push((data.saturating_add(4), end)),
                 _ => {}
             }
         } else {
@@ -98,13 +105,13 @@ fn walk(w: &mut Window, from: u64, to: u64, layout: &mut Layout) {
 
 fn read_strl(w: &mut Window, from: u64, to: u64, strl: &mut Strl) {
     let mut p = from;
-    while p + 8 <= to {
+    while p.saturating_add(8) <= to {
         let head = w.get(p, 8).to_vec();
         if head.len() < 8 {
             break;
         }
         let (id, size) = ([head[0], head[1], head[2], head[3]], u64::from(u32le(&head, 4)));
-        let data = p + 8;
+        let data = p.saturating_add(8);
         let len = size.min(to.saturating_sub(data)) as usize;
         match &id {
             b"strh" => {
@@ -123,13 +130,17 @@ fn read_strl(w: &mut Window, from: u64, to: u64, strl: &mut Strl) {
             }
             _ => {}
         }
-        p = data + size + (size & 1);
+        let next = data.saturating_add(size).saturating_add(size & 1);
+        if next <= p {
+            break;
+        }
+        p = next;
     }
 }
 
 fn read_info(w: &mut Window, from: u64, to: u64, out: &mut Vec<(String, String)>) {
     let mut p = from;
-    while p + 8 <= to {
+    while p.saturating_add(8) <= to {
         let head = w.get(p, 8).to_vec();
         if head.len() < 8 {
             break;
@@ -147,13 +158,17 @@ fn read_info(w: &mut Window, from: u64, to: u64, out: &mut Vec<(String, String)>
             _ => "",
         };
         if !key.is_empty() {
-            let b = w.get(p + 8, size.min(1024) as usize);
+            let b = w.get(p.saturating_add(8), size.min(1024) as usize);
             let text = String::from_utf8_lossy(b).trim_end_matches('\0').trim().to_owned();
             if !text.is_empty() {
                 out.push((key.to_owned(), text));
             }
         }
-        p += 8 + size + (size & 1);
+        let next = p.saturating_add(8).saturating_add(size).saturating_add(size & 1);
+        if next <= p {
+            break;
+        }
+        p = next;
     }
 }
 
@@ -288,15 +303,19 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
     let mut w = Window::new(&reader);
     let mut layout = Layout::default();
     let mut pos = 0u64;
-    while pos + 12 <= file_len {
+    while pos.saturating_add(12) <= file_len {
         let head = w.get(pos, 12).to_vec();
         if head.len() < 12 || &head[..4] != b"RIFF" {
             break;
         }
         let size = u64::from(u32le(&head, 4));
-        let end = (pos + 8 + size).min(file_len);
-        walk(&mut w, pos + 12, end, &mut layout);
-        pos = pos + 8 + size + (size & 1);
+        let end = pos.saturating_add(8).saturating_add(size).min(file_len);
+        walk(&mut w, pos.saturating_add(12), end, &mut layout, 0);
+        let next = pos.saturating_add(8).saturating_add(size).saturating_add(size & 1);
+        if next <= pos {
+            break;
+        }
+        pos = next;
     }
     let open_err = |reason: &str| EngineError::Open { input: src.to_owned(), reason: reason.into() };
     if layout.strls.is_empty() {
@@ -319,7 +338,12 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
         let index = streams.len();
         let (scale, rate) = (u64::from(strl.scale.max(1)), u64::from(strl.rate.max(1)));
         let g = gcd(scale, rate).max(1);
-        let (scale, rate) = ((scale / g) as i32, (rate / g) as i32);
+        let (mut s_red, mut r_red) = (scale / g, rate / g);
+        while s_red > i32::MAX as u64 || r_red > i32::MAX as u64 {
+            s_red = (s_red >> 1).max(1);
+            r_red = (r_red >> 1).max(1);
+        }
+        let (scale, rate) = (s_red as i32, r_red as i32);
         let mut st = StreamDesc {
             index,
             kind: if video { MediaKind::Video } else { MediaKind::Audio },
@@ -383,7 +407,7 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
                 st.time_base = (1, TICKS_PER_SECOND as i32);
             }
         }
-        let start_ticks = i64::from(strl.start) * i64::from(scale) * TICKS_PER_SECOND / i64::from(rate);
+        let start_ticks = (i128::from(strl.start) * i128::from(scale) * i128::from(TICKS_PER_SECOND) / i128::from(rate)).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
         // The stream start, in the units the stream counts in.
         let start_units = match adpcm {
             Some(_) => (i128::from(strl.start) * i128::from(scale) * i128::from(st.sample_rate) / i128::from(rate)) as i64,
@@ -439,13 +463,22 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
             };
             entries.push(PacketEntry::slice(s.stream, Some(pts), Some(pts), 1, key, c.at, c.size));
         } else if let Some(framer) = s.framer.as_mut() {
-            let data = w.get(c.at, c.size as usize).to_vec();
-            let first = std::mem::take(&mut s.first_push).then_some(s.start_ticks);
-            for f in framer.push(&data, first) {
-                if f.extends_previous {
-                    continue;
+            let total = c.size.min(MAX_AUDIO_CHUNK_BYTES) as usize;
+            let mut off = 0usize;
+            while off < total {
+                let take = (total - off).min(64 * 1024);
+                let data = w.get(c.at.saturating_add(off as u64), take).to_vec();
+                if data.is_empty() {
+                    break;
                 }
-                entries.push(PacketEntry::inline(s.stream, f.time, f.time, f.ticks, true, f.data));
+                let first = std::mem::take(&mut s.first_push).then_some(s.start_ticks);
+                for f in framer.push(&data, first) {
+                    if f.extends_previous {
+                        continue;
+                    }
+                    entries.push(PacketEntry::inline(s.stream, f.time, f.time, f.ticks, true, f.data));
+                }
+                off += data.len();
             }
         } else if let Some(a) = s.adpcm {
             let whole = c.size as usize / a.block_align;
@@ -564,21 +597,25 @@ fn index_from_idx1(w: &mut Window, layout: &Layout, file_len: u64) -> Option<Vec
     if layout.movi.len() != 1 || size < 16 {
         return None;
     }
-    let raw = w.get(at, size as usize).to_vec();
+    let avail = u64::from(size).min(file_len.saturating_sub(at)).min(MAX_IDX1_BYTES) as usize;
+    if avail < 16 {
+        return None;
+    }
+    let raw = w.get(at, avail).to_vec();
     let entries: Vec<([u8; 4], u32, u32, u32)> = raw.as_chunks::<16>().0.iter().map(|e| ([e[0], e[1], e[2], e[3]], u32le(e, 4), u32le(e, 8), u32le(e, 12))).collect();
     let first = entries.iter().find(|e| chunk_stream(e.0).is_some())?;
     let (first_chunk, _) = layout.movi[0];
     // The first entry is the first chunk of `movi`: its offset tells where offsets start from.
     let base = first_chunk.checked_sub(u64::from(first.2))?;
-    let ok = |w: &mut Window, e: &([u8; 4], u32, u32, u32)| w.get(base + u64::from(e.2), 4) == e.0;
+    let ok = |w: &mut Window, e: &([u8; 4], u32, u32, u32)| base.checked_add(u64::from(e.2)).is_some_and(|p| w.get(p, 4) == e.0);
     if !ok(w, first) {
         return None;
     }
     let mut out = Vec::with_capacity(entries.len());
     for e in &entries {
         let Some(stream_no) = chunk_stream(e.0) else { continue };
-        let at = base + u64::from(e.2) + 8;
-        if at + u64::from(e.3) > file_len {
+        let Some(at) = base.checked_add(u64::from(e.2)).and_then(|p| p.checked_add(8)) else { continue };
+        if at.saturating_add(u64::from(e.3)) > file_len {
             // A truncated file: keep what is there.
             if at >= file_len {
                 break;
@@ -590,7 +627,7 @@ fn index_from_idx1(w: &mut Window, layout: &Layout, file_len: u64) -> Option<Vec
     // The last entry must also line up, otherwise the index belongs to something else.
     if let Some(last) = entries.iter().rev().find(|e| chunk_stream(e.0).is_some())
         && !ok(w, last)
-        && base + u64::from(last.2) < file_len
+        && base.saturating_add(u64::from(last.2)) < file_len
     {
         return None;
     }
@@ -602,7 +639,7 @@ fn scan_movi(w: &mut Window, layout: &Layout) -> Vec<Chunk> {
     let mut out = Vec::new();
     for &(from, to) in &layout.movi {
         let mut p = from;
-        while p + 8 <= to {
+        while p.saturating_add(8) <= to {
             let head = w.get(p, 12).to_vec();
             if head.len() < 8 {
                 break;
@@ -610,16 +647,20 @@ fn scan_movi(w: &mut Window, layout: &Layout) -> Vec<Chunk> {
             let id = [head[0], head[1], head[2], head[3]];
             let size = u64::from(u32le(&head, 4));
             if &id == b"LIST" {
-                p += 12; // `rec ` lists: their chunks follow the list header
+                p = p.saturating_add(12); // `rec ` lists: their chunks follow the list header
                 continue;
             }
             if let Some(stream_no) = chunk_stream(id) {
-                if p + 8 + size > to {
+                if p.saturating_add(8).saturating_add(size) > to {
                     break; // truncated last chunk
                 }
                 out.push(Chunk { stream_no, at: p + 8, size: size as u32, key: None });
             }
-            p += 8 + size + (size & 1);
+            let next = p.saturating_add(8).saturating_add(size).saturating_add(size & 1);
+            if next <= p {
+                break;
+            }
+            p = next;
         }
     }
     out
@@ -769,5 +810,38 @@ mod tests {
         assert!(video_chunk_is_key("h264", &[0, 0, 0, 1, 0x65, 0x88]));
         assert!(!video_chunk_is_key("h264", &[0, 0, 0, 1, 0x41, 0x88]));
         assert!(video_chunk_is_key("mjpeg", &[0xFF, 0xD8]));
+    }
+
+    #[test]
+    fn corrupt_nested_lists_and_huge_strh_values_do_not_overflow() {
+        // Deeply nested `LIST hdrl` boxes must stop at MAX_WALK_DEPTH instead of blowing the stack.
+        let mut nested = Vec::new();
+        for _ in 0..64 {
+            nested = list(b"hdrl", &[nested]);
+        }
+        let mut body = b"AVI ".to_vec();
+        body.extend(nested);
+        let mut file = b"RIFF".to_vec();
+        file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        file.extend(body);
+        assert!(parse(MediaReader::from_vec(file), "nested.avi").is_err());
+
+        // Huge scale / rate / start values in `strh` must produce positive time_base without overflowing.
+        let mut h = vec![0u8; 56];
+        h[..4].copy_from_slice(b"vids");
+        h[4..8].copy_from_slice(b"XVID");
+        h[20..24].copy_from_slice(&0x8000_0001u32.to_le_bytes());
+        h[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
+        h[28..32].copy_from_slice(&u32::MAX.to_le_bytes());
+        let hdrl = list(b"hdrl", &[list(b"strl", &[chunk(b"strh", &h), video_strf(b"XVID", 64, 48)])]);
+        let movi = list(b"movi", &[chunk(b"00dc", &[0, 0, 1, 0xB6, 0x10])]);
+        let mut body = b"AVI ".to_vec();
+        body.extend(hdrl);
+        body.extend(movi);
+        let mut file = b"RIFF".to_vec();
+        file.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        file.extend(body);
+        let c = open(file);
+        assert!(c.streams[0].time_base.0 > 0 && c.streams[0].time_base.1 > 0);
     }
 }

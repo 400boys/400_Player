@@ -274,14 +274,14 @@ impl Mpeg4 {
         let increment = i64::from(b.u(self.increment_bits)?);
         let res = i64::from(self.resolution);
         if kind == 2 {
-            Some((self.last_time_base + seconds) * res + increment)
+            Some(self.last_time_base.saturating_add(seconds).saturating_mul(res).saturating_add(increment))
         } else {
             self.last_time_base = self.time_base;
-            self.time_base += seconds;
-            let t = self.time_base * res + increment;
+            self.time_base = self.time_base.saturating_add(seconds);
+            let t = self.time_base.saturating_mul(res).saturating_add(increment);
             if t < self.last_reference {
                 // A reference picture that goes back in time: the clock was restarted (a splice).
-                *run += 1;
+                *run = run.saturating_add(1);
             }
             self.last_reference = t;
             Some(t)
@@ -312,12 +312,13 @@ impl Mpeg2 {
                         self.wraps = 0;
                     }
                     let tr = (i64::from(a) << 2) | i64::from(b >> 6);
+                    let wrapped = tr.saturating_add(self.wraps.saturating_mul(1024));
                     if let Some(last) = self.last
-                        && tr + self.wraps * 1024 - last < -512
+                        && wrapped.saturating_sub(last) < -512
                     {
-                        self.wraps += 1;
+                        self.wraps = self.wraps.saturating_add(1);
                     }
-                    let key = tr + self.wraps * 1024;
+                    let key = tr.saturating_add(self.wraps.saturating_mul(1024));
                     self.last = Some(key);
                     return Some(key);
                 }
@@ -376,10 +377,10 @@ fn unescape(nal: &[u8]) -> Vec<u8> {
 }
 
 fn skip_scaling_list(b: &mut Bits<'_>, size: usize) -> Option<()> {
-    let (mut last, mut next) = (8i32, 8i32);
+    let (mut last, mut next) = (8i64, 8i64);
     for _ in 0..size {
         if next != 0 {
-            next = (last + b.se()? + 256) % 256;
+            next = (last + i64::from(b.se()?)).rem_euclid(256);
         }
         if next != 0 {
             last = next;
@@ -393,6 +394,9 @@ fn parse_sps(rbsp: &[u8]) -> Option<(u32, Sps)> {
     let profile = b.u(8)?;
     b.u(16)?; // constraint flags, level_idc
     let id = b.ue()?;
+    if id > 31 {
+        return None;
+    }
     let mut separate_planes = false;
     if matches!(profile, 100 | 110 | 122 | 244 | 44 | 83 | 86 | 118 | 128 | 138 | 139 | 134 | 135) {
         let chroma = b.ue()?;
@@ -440,6 +444,9 @@ fn parse_pps(rbsp: &[u8]) -> Option<(u32, Pps)> {
     let mut b = Bits::new(rbsp);
     let id = b.ue()?;
     let sps = b.ue()?;
+    if id > 255 || sps > 31 {
+        return None;
+    }
     b.u(1)?; // entropy_coding_mode_flag
     let bottom_poc_present = b.u(1)? == 1;
     Some((id, Pps { sps, bottom_poc_present }))
@@ -518,14 +525,14 @@ impl H264 {
         let delta_bottom = if pps.bottom_poc_present && !field { i64::from(b.se()?) } else { 0 };
         let max_lsb = 1i64 << sps.poc_lsb_bits;
         if idr {
-            *run += 1;
+            *run = run.saturating_add(1);
             self.prev_msb = 0;
             self.prev_lsb = 0;
         }
         let msb = if lsb < self.prev_lsb && self.prev_lsb - lsb >= max_lsb / 2 {
-            self.prev_msb + max_lsb
+            self.prev_msb.saturating_add(max_lsb)
         } else if lsb > self.prev_lsb && lsb - self.prev_lsb > max_lsb / 2 {
-            self.prev_msb - max_lsb
+            self.prev_msb.saturating_sub(max_lsb)
         } else {
             self.prev_msb
         };
@@ -534,8 +541,8 @@ impl H264 {
             self.prev_lsb = lsb;
         }
         // A frame is placed by its earlier field; a field pair split over two pictures by the first of them.
-        let top = msb + lsb;
-        Some(if field { top } else { top.min(top + delta_bottom) })
+        let top = msb.saturating_add(lsb);
+        Some(if field { top } else { top.min(top.saturating_add(delta_bottom)) })
     }
 }
 

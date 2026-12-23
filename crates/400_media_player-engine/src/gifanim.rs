@@ -24,6 +24,8 @@ use crate::util::Window;
 /// A delay under this many centiseconds is read as `DEFAULT_DELAY` (FFmpeg's `default_delay`): only 0.
 const MIN_DELAY: u32 = 1;
 const DEFAULT_DELAY: u32 = 10;
+const MAX_GIF_DIM: u32 = 8_192;
+const MAX_GIF_PIXELS: u64 = 32_000_000;
 
 pub(crate) fn detect(probe: &[u8]) -> bool {
     probe.starts_with(b"GIF87a") || probe.starts_with(b"GIF89a")
@@ -137,6 +139,10 @@ pub(crate) fn parse(reader: MediaReader, src: &str) -> Result<ContainerInput> {
         }
     }
 
+    if width == 0 || height == 0 || width > MAX_GIF_DIM || height > MAX_GIF_DIM || u64::from(width) * u64::from(height) > MAX_GIF_PIXELS {
+        return Err(EngineError::Open { input: src.to_owned(), reason: format!("invalid or oversized GIF canvas ({width}×{height})") });
+    }
+
     let mut entries = Vec::with_capacity(layout.images.len());
     let mut t = 0i64;
     let mut delays = Vec::with_capacity(layout.images.len());
@@ -218,7 +224,16 @@ pub(crate) struct GifDecoder {
 
 impl GifDecoder {
     pub(crate) fn new(stream: &StreamDesc) -> Self {
-        let (w, h) = (stream.width as usize, stream.height as usize);
+        let (w, h) = if stream.width > 0
+            && stream.height > 0
+            && stream.width <= MAX_GIF_DIM
+            && stream.height <= MAX_GIF_DIM
+            && u64::from(stream.width) * u64::from(stream.height) <= MAX_GIF_PIXELS
+        {
+            (stream.width as usize, stream.height as usize)
+        } else {
+            (0, 0)
+        };
         let p = &stream.extra_data;
         let background = (p.len() >= 13 && p[10] & 0x80 != 0)
             .then(|| {
@@ -226,7 +241,8 @@ impl GifDecoder {
                 p.get(at..at + 3).map(|c| [c[0], c[1], c[2], 255])
             })
             .flatten();
-        Self { preamble: p.clone(), background, started: false, width: w, height: h, canvas: vec![0; w * h * 4], saved: None, pending: None }
+        let canvas_len = w.checked_mul(h).and_then(|n| n.checked_mul(4)).unwrap_or(0);
+        Self { preamble: p.clone(), background, started: false, width: w, height: h, canvas: vec![0; canvas_len], saved: None, pending: None }
     }
 
     /// Back to an empty canvas: the next packet must be the first image.
@@ -245,6 +261,9 @@ impl GifDecoder {
 
     /// Draws one image (a packet) and returns the canvas as it shows afterwards.
     pub(crate) fn decode(&mut self, packet: &[u8], pts: Option<i64>, sar: (i32, i32)) -> std::result::Result<RawVideoFrame, String> {
+        if self.width == 0 || self.height == 0 {
+            return Err("GIF canvas dimensions are invalid or oversized".into());
+        }
         let mut file = Vec::with_capacity(self.preamble.len() + packet.len() + 1);
         file.extend_from_slice(&self.preamble);
         file.extend_from_slice(packet);
@@ -288,11 +307,12 @@ impl GifDecoder {
         }
         let (left, top) = (usize::from(frame.left), usize::from(frame.top));
         let (fw, fh) = (usize::from(frame.width), usize::from(frame.height));
-        if frame.buffer.len() < fw * fh * 4 {
+        let expected = fw.checked_mul(fh).and_then(|n| n.checked_mul(4)).ok_or("GIF image dimensions overflow")?;
+        if frame.buffer.len() < expected {
             return Err("the image data is shorter than the image".into());
         }
         for row in 0..fh {
-            let y = top + row;
+            let y = top.saturating_add(row);
             if y >= self.height {
                 break;
             }
@@ -315,8 +335,8 @@ impl GifDecoder {
     }
 
     fn fill_rect(&mut self, (left, top, w, h): (usize, usize, usize, usize), color: [u8; 4]) {
-        for y in top..(top + h).min(self.height) {
-            for x in left..(left + w).min(self.width) {
+        for y in top..top.saturating_add(h).min(self.height) {
+            for x in left..left.saturating_add(w).min(self.width) {
                 let at = (y * self.width + x) * 4;
                 self.canvas[at..at + 4].copy_from_slice(&color);
             }
@@ -414,5 +434,22 @@ mod tests {
         g.truncate(g.len() - 4);
         let l = walk(&MediaReader::from_vec(g)).unwrap();
         assert_eq!(l.images.len(), 1);
+    }
+
+    #[test]
+    fn oversized_gif_canvas_is_rejected_without_oom() {
+        let mut bomb = tiny();
+        // Patch logical screen width and height to 65535×65535 (would require 17 GB RGBA canvas).
+        bomb[6..8].copy_from_slice(&u16::MAX.to_le_bytes());
+        bomb[8..10].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(parse(MediaReader::from_vec(bomb), "bomb.gif").is_err());
+
+        // Direct GifDecoder construction with oversized dimensions must also fail cleanly.
+        let mut st = StreamDesc { width: 65_535, height: 65_535, ..Default::default() };
+        let mut dec = GifDecoder::new(&st);
+        assert!(dec.decode(&[], Some(0), (1, 1)).is_err());
+        st.width = 0;
+        let mut dec0 = GifDecoder::new(&st);
+        assert!(dec0.decode(&[], Some(0), (1, 1)).is_err());
     }
 }

@@ -4,8 +4,8 @@
 //! of every channel. A packet is made of whole blocks and a block yields a fixed number of sample frames, so
 //! the timeline of a file is exact and a seek can start at any block.
 //!
-//! The arithmetic matches FFmpeg's `adpcm_ima_wav` / `adpcm_ms` decoders: IMA accumulates
-//! `(step >> 3) + ...` per bit of `delta` so repeated shifts match bit-for-bit across long mono blocks.
+//! The arithmetic follows FFmpeg's decoders (which VLC uses): IMA multiplies `(2·delta + 1)·step` rather than
+//! adding the shifted steps of the reference code, which differ by one level now and then.
 
 const IMA_STEPS: [i32; 89] = [
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337,
@@ -25,9 +25,15 @@ pub(crate) fn samples_per_block(codec: &str, block_align: usize, channels: usize
     }
     match codec {
         // A 4-byte header per channel (the first sample), then eight samples per 4 bytes per channel.
-        "adpcm_ima_wav" => (block_align > 4 * channels).then(|| 1 + (block_align - 4 * channels) / (4 * channels) * 8),
+        "adpcm_ima_wav" => {
+            let hdr = 4usize.checked_mul(channels)?;
+            (block_align > hdr).then(|| 1 + (block_align - hdr) / hdr * 8)
+        }
         // A 7-byte header per channel (two samples), then two samples per byte shared by the channels.
-        "adpcm_ms" => (block_align > 7 * channels).then(|| 2 + (block_align - 7 * channels) * 2 / channels),
+        "adpcm_ms" => {
+            let hdr = 7usize.checked_mul(channels)?;
+            (block_align > hdr).then(|| 2 + (block_align - hdr).saturating_mul(2) / channels)
+        }
         _ => None,
     }
 }
@@ -57,20 +63,11 @@ fn clip16(v: i32) -> i16 {
 
 fn ima_nibble(predictor: &mut i32, index: &mut i32, nibble: u8) -> i16 {
     let step = IMA_STEPS[*index as usize];
-    let delta = usize::from(nibble & 7);
-    let mut diff = step >> 3;
-    if nibble & 4 != 0 {
-        diff += step;
-    }
-    if nibble & 2 != 0 {
-        diff += step >> 1;
-    }
-    if nibble & 1 != 0 {
-        diff += step >> 2;
-    }
+    let delta = i32::from(nibble & 7);
+    let diff = ((2 * delta + 1) * step) >> 3;
     *predictor = if nibble & 8 != 0 { *predictor - diff } else { *predictor + diff };
     *predictor = i32::from(clip16(*predictor));
-    *index = (*index + IMA_INDEX[delta]).clamp(0, 88);
+    *index = (*index + IMA_INDEX[delta as usize]).clamp(0, 88);
     *predictor as i16
 }
 
@@ -139,8 +136,10 @@ struct MsChannel {
 impl MsChannel {
     fn nibble(&mut self, nibble: u8) -> i16 {
         // The coefficients are in units of 1/256 (the file's table, or the standard one). C integer division:
-        // truncation toward zero, which is what Rust's `/` does as well.
-        let predicted = (self.sample1 * self.coef.0 + self.sample2 * self.coef.1) / 256;
+        // truncation toward zero, which is what Rust's `/` does as well. Evaluate in i64 so extreme
+        // (-32768 * -32768) + (-32768 * -32768) coefficients cannot overflow i32.
+        let predicted =
+            ((i64::from(self.sample1) * i64::from(self.coef.0) + i64::from(self.sample2) * i64::from(self.coef.1)) / 256).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
         let signed = if nibble & 8 != 0 { i32::from(nibble) - 16 } else { i32::from(nibble) };
         let value = i32::from(clip16(predicted.saturating_add(signed.saturating_mul(self.delta))));
         self.sample2 = self.sample1;
@@ -221,9 +220,9 @@ mod tests {
         }
         assert_eq!((frames - 1) % 8, 0);
         for g in 0..(frames - 1) / 8 {
-            for ch_codes in codes.iter().take(ch) {
+            for chan in codes.iter().take(ch) {
                 for k in 0..4 {
-                    out.push(ch_codes[g * 8 + 2 * k] | (ch_codes[g * 8 + 2 * k + 1] << 4));
+                    out.push(chan[g * 8 + 2 * k] | (chan[g * 8 + 2 * k + 1] << 4));
                 }
             }
         }
@@ -301,5 +300,15 @@ mod tests {
         let mut block = vec![250u8];
         block.extend([16, 0, 0, 0, 0, 0, 0x11]);
         assert_eq!(decode("adpcm_ms", &block, 1, block.len(), &[]).len(), 4);
+        // Extreme (-32768) MS-ADPCM coefficients + samples must not overflow i32.
+        let mut extra = vec![0, 0, 1, 0];
+        extra.extend_from_slice(&i16::MIN.to_le_bytes());
+        extra.extend_from_slice(&i16::MIN.to_le_bytes());
+        let mut extreme = vec![0u8];
+        extreme.extend_from_slice(&16i16.to_le_bytes());
+        extreme.extend_from_slice(&i16::MIN.to_le_bytes());
+        extreme.extend_from_slice(&i16::MIN.to_le_bytes());
+        extreme.push(0x00);
+        assert_eq!(decode("adpcm_ms", &extreme, 1, extreme.len(), &extra).len(), 4);
     }
 }

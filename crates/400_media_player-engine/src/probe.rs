@@ -229,12 +229,33 @@ pub(crate) fn select_streams(info: &mut MediaInfo, sel: &StreamSelection, prefs:
 // Cover art
 // -------------------------------------------------------------------------------------------------
 
-/// Decodes the picture attached to an audio file (ID3 `APIC`, MP4 `covr`, FLAC picture…).
-pub(crate) fn cover_art(input: &ContainerInput) -> Option<RgbaImage> {
-    let bytes = input.cover_art_bytes.as_deref()?;
-    let img = image::load_from_memory(bytes).ok()?;
+/// Maximum compressed cover-art blob we will attempt to decode.
+const MAX_COVER_BYTES: usize = 32 << 20;
+/// Maximum source pixel dimension accepted before decoding cover art (guards against image bombs).
+const MAX_COVER_SOURCE_DIM: u32 = 16_384;
+/// Maximum side length of cover art kept in RAM/VRAM for the audio-only view.
+const MAX_COVER_SIDE: u32 = 1024;
+
+/// Decodes and scales an encoded image blob (JPEG/PNG/WebP/BMP/GIF) so its longest side never
+/// exceeds `max_side` and decompression bombs are rejected before allocation.
+pub(crate) fn decode_bounded_image(bytes: &[u8], max_side: u32) -> Option<RgbaImage> {
+    if bytes.is_empty() || bytes.len() > MAX_COVER_BYTES {
+        return None;
+    }
+    let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w == 0 || h == 0 || w > MAX_COVER_SOURCE_DIM || h > MAX_COVER_SOURCE_DIM || u64::from(w) * u64::from(h) > 67_108_864 {
+        return None;
+    }
+    let img = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.decode().ok()?;
+    let img = if max_side > 0 && (img.width() > max_side || img.height() > max_side) { img.thumbnail(max_side, max_side) } else { img };
     let rgba = img.to_rgba8();
     Some(RgbaImage { width: rgba.width(), height: rgba.height(), data: rgba.into_raw() })
+}
+
+/// Decodes the picture attached to an audio file (ID3 `APIC`, MP4 `covr`, FLAC picture…).
+pub(crate) fn cover_art(input: &ContainerInput) -> Option<RgbaImage> {
+    decode_bounded_image(input.cover_art_bytes.as_deref()?, MAX_COVER_SIDE)
 }
 
 #[cfg(test)]
@@ -353,5 +374,19 @@ mod tests {
     fn missing_files_fail_cleanly() {
         let err = open_input("/definitely/not/here.mp4", Arc::new(AtomicBool::new(false))).expect_err("must fail");
         assert!(matches!(err, EngineError::Open { .. }), "{err}");
+    }
+
+    #[test]
+    fn decode_bounded_image_downscales_without_upscaling() {
+        let encode_png = |w: u32, h: u32| -> Vec<u8> {
+            let mut buf = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(w, h, image::Rgba([80, 160, 240, 255])).write_to(&mut buf, image::ImageFormat::Png).unwrap();
+            buf.into_inner()
+        };
+        let big = decode_bounded_image(&encode_png(2000, 1000), 256).expect("big image decodes");
+        assert_eq!((big.width, big.height), (256, 128));
+        let small = decode_bounded_image(&encode_png(64, 48), 256).expect("small image decodes");
+        assert_eq!((small.width, small.height), (64, 48));
+        assert!(decode_bounded_image(&[], 256).is_none());
     }
 }

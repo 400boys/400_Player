@@ -65,8 +65,10 @@ pub(crate) struct StreamLink {
 
 /// Total packet bytes buffered ahead of the decoders.
 const MAX_QUEUE_BYTES: usize = 48 << 20;
-/// A stream has "enough" when it holds this many packets *and* this many seconds.
+/// A stream has "enough" when it holds this many packets *and* this many seconds (or hits the packet cap
+/// when packet durations are unknown/zero).
 const ENOUGH_PACKETS: usize = 24;
+const MAX_QUEUE_PACKETS: usize = 240;
 const ENOUGH_SECONDS: f64 = 1.0;
 
 /// A keyframe this far after the target of a seek is a late landing.
@@ -133,7 +135,7 @@ impl Demuxer {
         let enough = |l: &Option<StreamLink>| {
             l.as_ref().is_none_or(|l| {
                 let lv = l.queue.level();
-                lv.packets > ENOUGH_PACKETS && lv.seconds > ENOUGH_SECONDS
+                lv.packets >= MAX_QUEUE_PACKETS || (lv.packets > ENOUGH_PACKETS && lv.seconds > ENOUGH_SECONDS)
             })
         };
         enough(&self.video) && enough(&self.audio)
@@ -173,6 +175,9 @@ impl Demuxer {
         let Some(landing) = self.landing.take() else { return false };
         let Some(stamp) = pkt.pts().or(pkt.dts()) else { return false };
         let at = stamp as f64 * self.video_tb - self.start_offset;
+        if !at.is_finite() {
+            return false;
+        }
         let aimed_at_the_start = landing.req.target - landing.back <= 0.0;
         if at <= landing.req.target + LATE_BY || landing.attempts >= MAX_RESEEKS || aimed_at_the_start {
             return false;
@@ -185,6 +190,9 @@ impl Demuxer {
 
     /// Positions the container `back` seconds before the target of `req` and tells the decoders.
     fn seek_from(&mut self, req: SeekReq, back: f64, attempts: u32) {
+        if attempts > 0 {
+            self.shared.frames.flush(req.epoch);
+        }
         let marker = || Item::Flush { epoch: req.epoch, target: req.target, accurate: req.accurate };
         for l in self.video.iter().chain(self.audio.iter()) {
             l.queue.reset_with(marker());

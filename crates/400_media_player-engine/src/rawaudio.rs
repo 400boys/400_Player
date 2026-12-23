@@ -409,11 +409,13 @@ impl AudioFramer {
         if self.kind.is_none() {
             self.kind = Some(first.kind);
         }
-        if self.sample_rate == 0 {
-            self.sample_rate = first.sample_rate;
-            self.channels = first.channels;
+        if self.sample_rate == 0
+            && let Some((_, core)) = frames.iter().find(|(_, f)| f.sample_rate > 0)
+        {
+            self.sample_rate = core.sample_rate;
+            self.channels = core.channels;
         }
-        let ticks = |samples: i64, rate: u32| samples * TICKS_PER_SECOND / i64::from(rate.max(1));
+        let ticks = |samples: i64, rate: u32| (i128::from(samples) * i128::from(TICKS_PER_SECOND) / i128::from(rate.max(1))) as i64;
         let carried_total: i64 = frames.iter().filter(|(off, _)| *off < carried).map(|(_, f)| ticks(f.samples, f.sample_rate)).sum();
         let carried_start = self.next_pts.or_else(|| pts.map(|p| p - carried_total));
         let fresh_start = pts.or_else(|| self.next_pts.map(|p| p + carried_total));
@@ -496,7 +498,7 @@ pub(crate) fn parse(reader: MediaReader, src: &str, probe: &[u8]) -> Result<Cont
         let size = (u64::from(probe[6] & 0x7F) << 21) | (u64::from(probe[7] & 0x7F) << 14) | (u64::from(probe[8] & 0x7F) << 7) | u64::from(probe[9] & 0x7F);
         let total = size + 10 + if probe[5] & 0x10 != 0 { 10 } else { 0 };
         let body = reader.read_vec_at(10, size.min(8 << 20) as usize);
-        parse_id3v2_tags(&body, &mut metadata, &mut cover);
+        parse_id3v2_tags(&body, probe[3], &mut metadata, &mut cover);
         start = total.min(file_len);
     }
     let end = file_len - id3v1_len(&reader);
@@ -542,7 +544,7 @@ pub(crate) fn parse(reader: MediaReader, src: &str, probe: &[u8]) -> Result<Cont
         kind = Some(f.kind);
         if !seen_first {
             seen_first = true;
-            if let Some(info) = info_frame(&here[..f.len]) {
+            if let Some(info) = here.get(..f.len).and_then(info_frame) {
                 if let Some(delay) = info.delay {
                     skip_samples = i64::from(delay) + 529;
                 }
@@ -557,8 +559,10 @@ pub(crate) fn parse(reader: MediaReader, src: &str, probe: &[u8]) -> Result<Cont
         if f.kind == AudioKind::Eac3 && (f.dependent || f.secondary_program) {
             if f.dependent && !f.secondary_program {
                 // Dependent substreams extend the access unit of the preceding independent frame
-                // (they follow it byte for byte, so the packet simply grows).
-                if let Some(last) = frames.last_mut().filter(|l| l.0 + l.1.len as u64 == pos) {
+                // (they follow it byte for byte, so the packet simply grows, up to a sane AU limit).
+                if let Some(last) = frames.last_mut().filter(|l| l.0 + l.1.len as u64 == pos)
+                    && last.1.len.saturating_add(f.len) <= (256 << 10)
+                {
                     last.1.len += f.len;
                 }
             }
@@ -571,11 +575,14 @@ pub(crate) fn parse(reader: MediaReader, src: &str, probe: &[u8]) -> Result<Cont
 
     let Some(kind) = kind else { return Err(err("no audio frame chain found")) };
     let first = frames.first().map(|(_, f)| *f).ok_or_else(|| err("no audio frames"))?;
+    if first.sample_rate == 0 || first.channels == 0 {
+        return Err(err("audio stream has invalid parameters"));
+    }
     let mut entries = Vec::with_capacity(frames.len());
     let mut pts = -skip_samples;
     for (offset, f) in &frames {
         entries.push(PacketEntry::slice(0, Some(pts), Some(pts), f.samples, true, *offset, f.len as u32));
-        pts += f.samples;
+        pts = pts.saturating_add(f.samples);
     }
     // `pts` now is the end of the last frame on the playback timeline, i.e. the playable length.
     let duration = (pts > 0).then(|| pts as f64 / f64::from(first.sample_rate));
@@ -593,7 +600,7 @@ pub(crate) fn parse(reader: MediaReader, src: &str, probe: &[u8]) -> Result<Cont
         format_name: kind.codec_name().into(),
         duration,
         start_time: 0.0,
-        bit_rate: duration.filter(|d| *d > 0.0).map(|d| ((end - start) as f64 * 8.0 / d) as u64),
+        bit_rate: duration.filter(|d| *d > 0.0).map(|d| (end.saturating_sub(start) as f64 * 8.0 / d) as u64),
         size_bytes: Some(file_len),
         seekable: true,
         metadata,
@@ -646,10 +653,8 @@ mod tests {
     #[test]
     fn adts_ac3_and_eac3_headers() {
         // ADTS: AAC-LC, 48 kHz (index 3), stereo, 300 bytes, one raw data block.
-        fn adts_header(frame_len: u16) -> [u8; 7] {
-            [0xFF, 0xF1, 0x4C, 0x80 | ((frame_len >> 11) & 3) as u8, (frame_len >> 3) as u8, ((frame_len & 7) << 5) as u8 | 0x1F, 0xFC]
-        }
-        let adts = adts_header(300);
+        let len: usize = 300;
+        let adts = [0xFF, 0xF1, 0x4C, 0x80 | ((len >> 11) & 3) as u8, (len >> 3) as u8, ((len & 7) << 5) as u8 | 0x1F, 0xFC];
         let f = frame_at(&adts).unwrap();
         assert_eq!((f.kind, f.len, f.samples, f.sample_rate, f.channels), (AudioKind::Aac, 300, 1024, 48_000, 2));
         // AC-3: 48 kHz, code 28 (384 kbps) = 768 words = 1536 bytes, bsid 8, acmod 7 (3/2) + LFE = 6 channels.
@@ -663,7 +668,6 @@ mod tests {
         assert_eq!(frame_at(&[0x0B, 0x77, 0, 0, 0x41, 8 << 3, 0x40, 0]).unwrap().len, 140);
         assert!(frame_at(&[0x0B, 0x77, 0, 0, 0xC0, 8 << 3, 0, 0]).is_none(), "fscod 3 is reserved");
         // E-AC-3: independent, substream 0, frmsiz 767 (1536 bytes), 48 kHz, 6 blocks, acmod 2, no LFE, bsid 16.
-        // E-AC-3 (7-byte header check): strmtyp=0 (2), substream=0 (3), frmsiz=767 -> 1536 bytes (11), fscod=0 (2), numblkscod=3 (2), acmod=2 (3), lfeon=0 (1), bsid=16 (5).
         let bits: u64 = (767 << 48) | (3 << 44) | (2 << 41) | (16 << 35);
         let mut e = vec![0x0B, 0x77];
         e.extend_from_slice(&bits.to_be_bytes()[..6]);

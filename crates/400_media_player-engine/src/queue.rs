@@ -138,17 +138,30 @@ pub struct FrameQueue {
     inner: Mutex<FqInner>,
     space: Condvar,
     len_mirror: AtomicUsize,
+    cap_mirror: AtomicUsize,
 }
 
 impl FrameQueue {
     pub fn new(capacity: usize) -> Self {
-        Self { inner: Mutex::new(FqInner { q: VecDeque::new(), cap: capacity.max(2), epoch: 1, eos: false, shown: 0 }), space: Condvar::new(), len_mirror: AtomicUsize::new(0) }
+        let cap = capacity.max(2);
+        Self {
+            inner: Mutex::new(FqInner { q: VecDeque::new(), cap, epoch: 1, eos: false, shown: 0 }),
+            space: Condvar::new(),
+            len_mirror: AtomicUsize::new(0),
+            cap_mirror: AtomicUsize::new(cap),
+        }
     }
 
     pub fn set_capacity(&self, cap: usize) {
         let mut g = self.inner.lock();
         g.cap = cap.clamp(2, 512);
+        self.cap_mirror.store(g.cap, Ordering::Release);
         self.space.notify_all();
+    }
+
+    /// Current `(len, capacity)` snapshot (lock-free).
+    pub fn len_and_capacity(&self) -> (usize, usize) {
+        (self.len_mirror.load(Ordering::Acquire), self.cap_mirror.load(Ordering::Acquire))
     }
 
     /// Blocks while the queue is full. Returns `false` when the frame was rejected because the
@@ -268,5 +281,13 @@ mod tests {
         assert_eq!(q.level(), QueueLevel::default());
         assert!(matches!(q.pop(Duration::from_millis(1)), Some(Item::Flush { epoch: 2, .. })));
         assert!(q.pop(Duration::from_millis(1)).is_none());
+    }
+
+    #[test]
+    fn frame_queue_tracks_capacity_updates() {
+        let q = FrameQueue::new(8);
+        assert_eq!(q.len_and_capacity(), (0, 8));
+        q.set_capacity(6);
+        assert_eq!(q.len_and_capacity(), (0, 6));
     }
 }
