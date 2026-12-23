@@ -95,10 +95,10 @@ impl Tempo {
         self.eof = false;
     }
 
-    /// Appends interleaved stereo samples (`len` must be even).
+    /// Appends interleaved stereo samples (`len` must be even). Non-finite samples are zeroed.
     pub fn push(&mut self, interleaved: &[f32]) {
         debug_assert!(interleaved.len().is_multiple_of(2));
-        self.buf.extend_from_slice(interleaved);
+        self.buf.extend(interleaved.iter().map(|&s| if s.is_finite() { s } else { 0.0 }));
     }
 
     /// Declares the end of the input: remaining blocks are flushed with zero padding.
@@ -224,8 +224,8 @@ impl Tempo {
         let mut best_score = f64::NEG_INFINITY;
         for i in 0..ncand {
             let mut dot = 0.0f32;
-            for (a, b) in self.xd[i..i + nd].iter().zip(&self.td) {
-                dot += a * b;
+            for (&a, &b) in self.xd[i..i + nd].iter().zip(&self.td) {
+                dot = dot.algebraic_add(a.algebraic_mul(b));
             }
             let score = f64::from(dot) / (energy + 1e-12).sqrt() - 1e-9 * (i as f64 - center_i as f64).abs();
             if score > best_score {
@@ -250,8 +250,8 @@ impl Tempo {
             let mut e = 0.0f64;
             for k in 0..h {
                 let x = f64::from(self.mono_at(s + k as u64));
-                dot += x * f64::from(self.tail_mono[k]);
-                e += x * x;
+                dot = dot.algebraic_add(x.algebraic_mul(f64::from(self.tail_mono[k])));
+                e = e.algebraic_add(x.algebraic_mul(x));
             }
             let score = dot / (e + 1e-12).sqrt() - 1e-9 * (s as f64 - c as f64).abs();
             if score > best_score {

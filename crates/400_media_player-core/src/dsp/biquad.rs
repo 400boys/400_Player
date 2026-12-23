@@ -22,13 +22,19 @@ impl Default for BiquadCoeffs {
 impl BiquadCoeffs {
     pub const IDENTITY: Self = Self { b0: 1.0, b1: 0.0, b2: 0.0, a1: 0.0, a2: 0.0 };
 
-    /// Peaking (bell) filter.
+    /// Peaking (bell) filter. Returns [`Self::IDENTITY`] on invalid/non-finite parameters.
     pub fn peaking(sample_rate: f64, freq: f64, q: f64, gain_db: f64) -> Self {
-        let a = 10f64.powf(gain_db / 40.0);
+        if !sample_rate.is_finite() || !freq.is_finite() || !q.is_finite() || !gain_db.is_finite() || sample_rate <= 0.0 || freq <= 0.0 || freq >= sample_rate * 0.5 || q <= 0.0 {
+            return Self::IDENTITY;
+        }
+        let a = 10f64.powf(gain_db.clamp(-48.0, 48.0) / 40.0);
         let w0 = 2.0 * PI * freq / sample_rate;
         let alpha = w0.sin() / (2.0 * q);
         let cosw = w0.cos();
         let a0 = 1.0 + alpha / a;
+        if !a0.is_finite() || a0.abs() < 1e-12 {
+            return Self::IDENTITY;
+        }
         Self { b0: (1.0 + alpha * a) / a0, b1: (-2.0 * cosw) / a0, b2: (1.0 - alpha * a) / a0, a1: (-2.0 * cosw) / a0, a2: (1.0 - alpha / a) / a0 }
     }
 
@@ -66,10 +72,14 @@ impl Biquad {
 
     #[inline]
     pub fn process(&mut self, x: f64) -> f64 {
+        let x = if x.is_finite() { x } else { 0.0 };
         let c = &self.c;
         let y = c.b0 * x + self.z1;
-        self.z1 = c.b1 * x - c.a1 * y + self.z2;
-        self.z2 = c.b2 * x - c.a2 * y;
+        let z1 = c.b1 * x - c.a1 * y + self.z2;
+        let z2 = c.b2 * x - c.a2 * y;
+        // Flush denormals to zero so silence never stalls the FPU on x86.
+        self.z1 = if z1.abs() < 1e-24 { 0.0 } else { z1 };
+        self.z2 = if z2.abs() < 1e-24 { 0.0 } else { z2 };
         y
     }
 }
@@ -116,5 +126,18 @@ mod tests {
         }
         let db = 20.0 * peak.log10();
         assert!((db - 9.0).abs() < 0.05, "measured {db}");
+    }
+
+    #[test]
+    fn invalid_parameters_and_nan_input_stay_finite() {
+        assert_eq!(BiquadCoeffs::peaking(0.0, 1000.0, 1.0, 6.0), BiquadCoeffs::IDENTITY);
+        assert_eq!(BiquadCoeffs::peaking(48_000.0, 24_000.0, 1.0, 6.0), BiquadCoeffs::IDENTITY);
+        assert_eq!(BiquadCoeffs::peaking(48_000.0, 1000.0, 0.0, 6.0), BiquadCoeffs::IDENTITY);
+        assert_eq!(BiquadCoeffs::peaking(48_000.0, f64::NAN, 1.0, 6.0), BiquadCoeffs::IDENTITY);
+        let mut b = Biquad::default();
+        b.set_coeffs(BiquadCoeffs::peaking(48_000.0, 1000.0, 1.41, 6.0));
+        assert!(b.process(f64::NAN).is_finite());
+        assert!(b.process(f64::INFINITY).is_finite());
+        assert!(b.process(0.5).is_finite());
     }
 }

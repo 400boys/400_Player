@@ -117,6 +117,13 @@ impl Compressor {
         self.enabled
     }
 
+    /// Clears look-ahead delay memory and gain-reduction state (call after a seek).
+    pub fn reset(&mut self) {
+        self.delay.fill(0.0);
+        self.pos = 0;
+        self.reduction_db = 0.0;
+    }
+
     /// Delay (in frames) the effect adds to the sound while it is on.
     pub fn latency_frames(&self) -> usize {
         self.delay.len() / 2
@@ -373,5 +380,17 @@ mod tests {
         // A sanity check of the test helpers themselves: a sine's RMS is 3 dB under its peak.
         let tone = sine(-10.0, 0.5, 1000.0, 0);
         assert!((peak_db(&tone) - rms_db(&tone) - 3.01).abs() < 0.05);
+    }
+
+    #[test]
+    fn reset_clears_lookahead_and_gain_reduction() {
+        let mut c = night();
+        warm_up(&mut c);
+        let mut loud = sine(0.0, 0.2, 440.0, 0);
+        c.process_stereo(&mut loud);
+        c.reset();
+        let mut silence = vec![0.0f32; c.latency_frames() * 2];
+        c.process_stereo(&mut silence);
+        assert!(silence.iter().all(|&s| s == 0.0), "pre-reset audio leaked from look-ahead buffer");
     }
 }

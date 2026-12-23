@@ -50,7 +50,8 @@ impl EqSettings {
 
     /// Linear preamp gain.
     pub fn preamp_gain(&self) -> f32 {
-        10f32.powf(self.preamp_db.clamp(-24.0, 24.0) / 20.0)
+        let db = if self.preamp_db.is_finite() { self.preamp_db.clamp(-24.0, 24.0) } else { 0.0 };
+        10f32.powf(db / 20.0)
     }
 }
 
@@ -125,7 +126,8 @@ impl Equalizer {
         self.enabled = s.enabled;
         self.preamp = s.preamp_gain();
         for (i, band) in self.bands.iter_mut().enumerate() {
-            let g = f64::from(s.gains_db[i].clamp(-EQ_MAX_DB, EQ_MAX_DB));
+            let raw_g = s.gains_db[i];
+            let g = if raw_g.is_finite() { f64::from(raw_g.clamp(-EQ_MAX_DB, EQ_MAX_DB)) } else { 0.0 };
             let f = f64::from(EQ_FREQS[i]);
             band.active = g.abs() >= 0.05 && f <= self.sample_rate * 0.45;
             let c = if band.active { BiquadCoeffs::peaking(self.sample_rate, f, EQ_Q, g) } else { BiquadCoeffs::IDENTITY };

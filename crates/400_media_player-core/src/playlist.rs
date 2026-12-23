@@ -286,7 +286,8 @@ impl Playlist {
             while let Some(id) = self.history.pop() {
                 if self.get(id).is_some() && Some(id) != self.current {
                     if let Some(cur) = self.current {
-                        self.bag.insert(0, cur);
+                        // Push back to the top of the shuffle stack so Next returns to `cur`.
+                        self.bag.push(cur);
                     }
                     self.current = Some(id);
                     return Some(id);
@@ -348,7 +349,9 @@ impl Playlist {
         let mut out = String::from("#EXTM3U\n");
         for it in &self.items {
             let dur = it.duration.map(|d| d.round() as i64).unwrap_or(-1);
-            out.push_str(&format!("#EXTINF:{dur},{}\n{}\n", it.display_name().replace('\n', " "), it.source));
+            let name = it.display_name().replace(['\r', '\n'], " ");
+            let src = it.source.replace(['\r', '\n'], "");
+            out.push_str(&format!("#EXTINF:{dur},{name}\n{src}\n"));
         }
         out
     }
@@ -440,19 +443,53 @@ pub fn parse_pls(text: &str, base_dir: Option<&Path>) -> Vec<ImportedEntry> {
     map.into_values().filter(|e| !e.source.is_empty()).collect()
 }
 
-/// Parses an XSPF document (no full XML parser needed: only `<track>` blocks are read).
+/// Strips XML comments (`<!-- ... -->`) so commented-out tracks are never imported.
+fn strip_xml_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(s) = rest.find("<!--") {
+        out.push_str(&rest[..s]);
+        match rest[s + 4..].find("-->") {
+            Some(e) => rest = &rest[s + 4 + e + 3..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Parses an XSPF document (handles attributes, CDATA sections, and XML comments).
 pub fn parse_xspf(text: &str, base_dir: Option<&Path>) -> Vec<ImportedEntry> {
     fn tag<'a>(block: &'a str, name: &str) -> Option<&'a str> {
-        let open = format!("<{name}>");
-        let close = format!("</{name}>");
-        let start = block.find(&open)? + open.len();
-        let end = block[start..].find(&close)? + start;
-        Some(block[start..end].trim())
+        let needle = format!("<{name}");
+        let mut search = block;
+        while let Some(pos) = search.find(&needle) {
+            let after_name = &search[pos + needle.len()..];
+            let next = after_name.chars().next()?;
+            if next == '>' || next.is_whitespace() {
+                let gt = after_name.find('>')?;
+                let content_start = &after_name[gt + 1..];
+                let close = format!("</{name}>");
+                let end = content_start.find(&close)?;
+                let raw = content_start[..end].trim();
+                let unwrapped = raw.strip_prefix("<![CDATA[").and_then(|s| s.strip_suffix("]]>")).unwrap_or(raw);
+                return Some(unwrapped.trim());
+            }
+            search = after_name;
+        }
+        None
     }
+    let cleaned = strip_xml_comments(text);
     let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(s) = rest.find("<track>") {
-        let after = &rest[s + 7..];
+    let mut rest = cleaned.as_str();
+    while let Some(s) = rest.find("<track") {
+        let after_name = &rest[s + 6..];
+        if !after_name.starts_with(|c: char| c == '>' || c.is_whitespace()) {
+            rest = after_name;
+            continue;
+        }
+        let Some(gt) = after_name.find('>') else { break };
+        let after = &after_name[gt + 1..];
         let Some(e) = after.find("</track>") else { break };
         let block = &after[..e];
         if let Some(loc) = tag(block, "location") {
@@ -545,6 +582,8 @@ mod tests {
         let a = p.advance(true).unwrap();
         let b = p.advance(true).unwrap();
         assert_eq!(p.go_previous(), Some(a));
+        assert_eq!(p.go_next(), Some(b), "Next after Previous returns to the track we just left");
+        assert_eq!(p.go_previous(), Some(a));
         assert_eq!(p.go_previous(), Some(1));
         assert_ne!(a, b);
     }
@@ -628,5 +667,15 @@ mod tests {
         assert_eq!(back[0].title.as_deref(), Some("Rock <&> Roll"));
         assert_eq!(back[0].duration, Some(215.5));
         assert_eq!(back[1].source, "https://example.com/a.mp4");
+
+        // Attributes, CDATA, and XML comments.
+        let fancy = r#"<playlist><trackList>
+            <!-- <track><location>/ignored.mp4</location></track> -->
+            <track xml:lang="fr"><location type="file"><![CDATA[/media/clip.mkv]]></location><title><![CDATA[A & B]]></title></track>
+        </trackList></playlist>"#;
+        let parsed = parse_xspf(fancy, None);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].source, "/media/clip.mkv");
+        assert_eq!(parsed[0].title.as_deref(), Some("A & B"));
     }
 }

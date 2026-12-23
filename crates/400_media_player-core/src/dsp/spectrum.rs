@@ -22,6 +22,7 @@ pub struct SpectrumAnalyzer {
     scratch: Vec<Complex<f32>>,
     /// `(lo_hz, hi_hz)` of each band.
     edges: Vec<(f32, f32)>,
+    target: Vec<f32>,
     bands: Vec<f32>,
     peaks: Vec<f32>,
     peak_age: Vec<f32>,
@@ -50,6 +51,7 @@ impl SpectrumAnalyzer {
             filled: 0,
             fresh: 0,
             edges,
+            target: vec![0.0; bands],
             bands: vec![0.0; bands],
             peaks: vec![0.0; bands],
             peak_age: vec![0.0; bands],
@@ -60,7 +62,7 @@ impl SpectrumAnalyzer {
     /// Feeds mono samples (the most recent `2048` are kept).
     pub fn push(&mut self, mono: &[f32]) {
         for &s in mono {
-            self.ring[self.write] = s;
+            self.ring[self.write] = if s.is_finite() { s } else { 0.0 };
             self.write = (self.write + 1) % FFT_SIZE;
         }
         self.filled = (self.filled + mono.len()).min(FFT_SIZE);
@@ -71,8 +73,10 @@ impl SpectrumAnalyzer {
         self.ring.fill(0.0);
         self.filled = 0;
         self.fresh = 0;
+        self.target.fill(0.0);
         self.bands.fill(0.0);
         self.peaks.fill(0.0);
+        self.peak_age.fill(0.0);
         self.level = 0.0;
     }
 
@@ -91,8 +95,8 @@ impl SpectrumAnalyzer {
 
     /// Recomputes the spectrum; `dt` is the time since the previous call in seconds.
     pub fn update(&mut self, dt: f32) {
-        let dt = dt.clamp(0.0, 0.25);
-        let mut target = vec![0.0f32; self.bands.len()];
+        let dt = if dt.is_finite() { dt.clamp(0.0, 0.25) } else { 0.0 };
+        self.target.fill(0.0);
         if self.fresh > 0 && self.filled >= FFT_SIZE / 4 {
             for i in 0..FFT_SIZE {
                 self.input[i] = self.ring[(self.write + i) % FFT_SIZE] * self.window[i];
@@ -112,7 +116,7 @@ impl SpectrumAnalyzer {
                     };
                     let center = (lo * hi).sqrt();
                     let db = 20.0 * (m + 1e-7).log10() + 3.0 * (center / 1000.0).log2();
-                    target[i] = ((db + 72.0) / 72.0).clamp(0.0, 1.0);
+                    self.target[i] = ((db + 72.0) / 72.0).clamp(0.0, 1.0);
                 }
             }
         }
@@ -121,7 +125,7 @@ impl SpectrumAnalyzer {
         let attack = 1.0 - (-dt / 0.03).exp();
         let release = 1.0 - (-dt / 0.20).exp();
         let bars = self.bands.iter_mut().zip(self.peaks.iter_mut()).zip(self.peak_age.iter_mut());
-        for (((band, peak), age), &goal) in bars.zip(target.iter()) {
+        for (((band, peak), age), &goal) in bars.zip(self.target.iter()) {
             let k = if goal > *band { attack } else { release };
             *band += (goal - *band) * k;
             if *band >= *peak {

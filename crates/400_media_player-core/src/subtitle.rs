@@ -33,7 +33,7 @@ impl BitmapRect {
     /// `palette` of `0xAARRGGBB` entries) into an RGBA8 [`BitmapRect`].
     #[allow(clippy::too_many_arguments)]
     pub fn from_paletted(x: i32, y: i32, w: u32, h: u32, canvas_w: u32, canvas_h: u32, indices: &[u8], stride: usize, palette: &[u32]) -> Option<Self> {
-        if w == 0 || h == 0 || w > 8192 || h > 8192 || stride < w as usize || palette.is_empty() {
+        if w == 0 || h == 0 || w > 8192 || h > 8192 || u64::from(w) * u64::from(h) > 32_000_000 || stride < w as usize || palette.is_empty() {
             return None;
         }
         let needed = stride.checked_mul((h as usize).saturating_sub(1))?.checked_add(w as usize)?;
@@ -59,8 +59,8 @@ impl BitmapRect {
         if !any_visible {
             return None;
         }
-        let cw = canvas_w.max(x.max(0) as u32 + w);
-        let ch = canvas_h.max(y.max(0) as u32 + h);
+        let cw = canvas_w.max((x.max(0) as u32).saturating_add(w));
+        let ch = canvas_h.max((y.max(0) as u32).saturating_add(h));
         // Deterministic 64-bit FNV-1a hash so identical bitmap cues share the same GPU cache key.
         let mut h64: u64 = 0xcbf2_9ce4_8422_2325;
         for b in x.to_le_bytes().into_iter().chain(y.to_le_bytes()).chain(w.to_le_bytes()).chain(h.to_le_bytes()).chain(cw.to_le_bytes()).chain(ch.to_le_bytes()) {
@@ -181,7 +181,7 @@ impl Cue {
         self.lines.iter().map(Line::plain).collect::<Vec<_>>().join("\n")
     }
 
-    /// Cue from a plain string (used for tests and for text decoded by FFmpeg).
+    /// Cue from a plain string (used for tests and for text decoded by the native engine).
     pub fn from_text(start: f64, end: f64, text: &str) -> Self {
         let (lines, align) = parse_markup(text, Style::default(), false);
         Self { start, end: end.max(start), lines, align: align.unwrap_or_default(), bitmaps: Vec::new() }
@@ -252,6 +252,9 @@ impl SubtitleTrack {
     /// happen when the demuxer re-reads packets after a seek) are ignored. Returns `true` if the
     /// cue was added.
     pub fn push(&mut self, cue: Cue) -> bool {
+        if !cue.start.is_finite() || !cue.end.is_finite() {
+            return false;
+        }
         let pos = self.cues.partition_point(|c| c.start < cue.start - 1e-3);
         let dup = self.cues[pos..].iter().take_while(|c| (c.start - cue.start).abs() < 1e-3).any(|c| {
             if cue.bitmaps.is_empty() {
@@ -281,6 +284,9 @@ impl SubtitleTrack {
 
     /// Cues visible at media time `t` (several may overlap).
     pub fn active_at(&self, t: f64) -> Vec<&Cue> {
+        if !t.is_finite() {
+            return Vec::new();
+        }
         let upper = self.cues.partition_point(|c| c.start <= t);
         let mut out = Vec::new();
         for c in self.cues[..upper].iter().rev() {
@@ -642,7 +648,7 @@ fn parse_time(s: &str) -> Option<f64> {
     Some(secs)
 }
 
-/// Parses SRT and WebVTT cue blocks.
+/// Parses SRT and WebVTT cue blocks (skipping WebVTT `NOTE`, `STYLE`, and `REGION` blocks).
 pub fn parse_srt(text: &str) -> Vec<Cue> {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     let lines: Vec<&str> = text.lines().collect();
@@ -650,6 +656,15 @@ pub fn parse_srt(text: &str) -> Vec<Cue> {
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i].trim_start_matches('\u{feff}');
+        let trimmed = line.trim();
+        // Skip WebVTT header metadata blocks (`NOTE`, `STYLE`, `REGION`) up to the next blank line.
+        if trimmed == "NOTE" || trimmed.starts_with("NOTE ") || trimmed.starts_with("NOTE\t") || trimmed == "STYLE" || trimmed == "REGION" {
+            while i < lines.len() && !lines[i].trim().is_empty() {
+                i += 1;
+            }
+            i += 1;
+            continue;
+        }
         if let Some((a, b)) = line.split_once("-->")
             && let (Some(start), Some(end)) = (parse_time(a), parse_time(b.split_whitespace().next().unwrap_or("")))
         {
@@ -708,7 +723,7 @@ pub struct AssHeader {
 
 impl AssHeader {
     /// Parses the `[V4+ Styles]` / `[V4 Styles]` section of an ASS script (or of the extradata
-    /// FFmpeg exposes for embedded ASS streams).
+    /// exposed by the native demuxer for embedded ASS streams).
     pub fn parse(script: &str) -> Self {
         let mut styles = HashMap::new();
         let mut in_styles = false;
@@ -809,7 +824,7 @@ pub fn parse_ass(text: &str) -> Vec<Cue> {
     cues
 }
 
-/// Converts the payload FFmpeg hands out for an embedded ASS event
+/// Converts the payload the native engine hands out for an embedded ASS event
 /// (`ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text`) into a [`Cue`].
 pub fn ass_event_to_cue(payload: &str, start: f64, end: f64, header: &AssHeader) -> Option<Cue> {
     let mut it = payload.trim_end_matches(['\r', '\n']).splitn(9, ',');
@@ -847,7 +862,7 @@ mod tests {
 
     #[test]
     fn webvtt() {
-        let vtt = "WEBVTT\n\nNOTE comment\n\nSTYLE\n::cue { color: red }\n\nintro\n00:01.000 --> 00:02.000 align:start\n<v Bob>Hi <c.yellow>there</c></v>\n\n01:00:00.500 --> 01:00:01.000\n&lt;ok&gt;\n";
+        let vtt = "WEBVTT\n\nNOTE comment\n00:00.000 --> 00:00.500\nshould be ignored\n\nSTYLE\n::cue { color: red }\n\nintro\n00:01.000 --> 00:02.000 align:start\n<v Bob>Hi <00:01.500><c.yellow>there</c></v>\n\n01:00:00.500 --> 01:00:01.000\n&lt;ok&gt;\n";
         let t = SubtitleTrack::parse(vtt.as_bytes(), Some("vtt"), None).unwrap();
         assert_eq!(t.len(), 2);
         assert_eq!(t.cues()[0].plain_text(), "Hi there");

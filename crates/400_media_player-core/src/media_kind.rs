@@ -180,11 +180,47 @@ pub fn find_sibling_subtitles(video: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Extracts a language hint from a subtitle file name (`movie.fr.srt` → `fr`).
+/// `true` for external text subtitle formats parsed by [`crate::subtitle::SubtitleTrack::parse`].
+pub fn is_text_subtitle(path: &Path) -> bool {
+    matches!(ext_of(path).as_deref(), Some("srt" | "vtt" | "ass" | "ssa"))
+}
+
+/// Extracts a language hint from a subtitle file name, handling modifier suffixes (`forced`, `sdh`,
+/// `hi`, `cc`, …) and BCP-47 region/script tags (`movie.fr.srt` → `fr`, `movie.en.forced.srt` → `en`,
+/// `movie.pt-BR.srt` → `pt`).
 pub fn subtitle_language_hint(path: &Path) -> Option<String> {
-    let stem = path.file_stem()?.to_string_lossy().to_string();
-    let last = stem.rsplit('.').next()?;
-    if stem.contains('.') && (2..=3).contains(&last.len()) && last.chars().all(|c| c.is_ascii_alphabetic()) { Some(last.to_lowercase()) } else { None }
+    const MODIFIERS: &[&str] = &["forced", "sdh", "cc", "default", "hearing", "impaired", "commentary", "signs", "songs", "full", "complete", "normal"];
+    let stem = path.file_stem()?.to_string_lossy();
+    let parts: Vec<&str> = stem.split('.').collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let mut hi_fallback = false;
+    for &raw in parts[1..].iter().rev() {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.is_empty() || MODIFIERS.contains(&lower.as_str()) {
+            continue;
+        }
+        // `hi` can mean "Hearing Impaired" (`movie.en.hi.srt`) or Hindi (`movie.hi.srt`): keep
+        // scanning left for an explicit language tag, and fall back to Hindi if none is found.
+        if lower == "hi" {
+            hi_fallback = true;
+            continue;
+        }
+        if let Some(canon) = crate::lang::canonical(&lower) {
+            return Some(canon.to_owned());
+        }
+        let primary = lower.split(['-', '_']).next().unwrap_or("");
+        if (2..=3).contains(&primary.len())
+            && primary.chars().all(|c| c.is_ascii_alphabetic())
+            && !MODIFIERS.contains(&primary)
+            && lower.split(['-', '_']).skip(1).all(|sub| !sub.is_empty() && sub.chars().all(|c| c.is_ascii_alphanumeric()))
+        {
+            return Some(primary.to_owned());
+        }
+        break;
+    }
+    hi_fallback.then(|| "hi".to_owned())
 }
 
 #[cfg(test)]
@@ -231,7 +267,17 @@ mod tests {
     #[test]
     fn language_hint() {
         assert_eq!(subtitle_language_hint(Path::new("Movie.fr.srt")), Some("fr".into()));
+        assert_eq!(subtitle_language_hint(Path::new("Movie.fre.srt")), Some("fr".into()));
+        assert_eq!(subtitle_language_hint(Path::new("Movie.en.forced.srt")), Some("en".into()));
+        assert_eq!(subtitle_language_hint(Path::new("Movie.fr.sdh.srt")), Some("fr".into()));
+        assert_eq!(subtitle_language_hint(Path::new("Movie.en.hi.srt")), Some("en".into()));
+        assert_eq!(subtitle_language_hint(Path::new("Movie.hi.srt")), Some("hi".into()));
+        assert_eq!(subtitle_language_hint(Path::new("Movie.pt-BR.vtt")), Some("pt".into()));
+        assert_eq!(subtitle_language_hint(Path::new("Movie.zh-Hans.forced.ass")), Some("zh".into()));
+        assert_eq!(subtitle_language_hint(Path::new("Movie.2024.1080p.srt")), None);
         assert_eq!(subtitle_language_hint(Path::new("Movie.srt")), None);
+        assert!(is_text_subtitle(Path::new("Movie.srt")));
+        assert!(!is_text_subtitle(Path::new("Movie.sup")));
     }
 
     #[test]

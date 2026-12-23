@@ -30,44 +30,51 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 
 /// Writes `bytes` to `path` atomically via a temporary sibling file (`write` + `sync_all` + `rename`),
-/// with a safe fallback for Windows read-only/locked targets.
+/// using Rust 1.100 [`std::mem::DropGuard`] to guarantee temporary file cleanup on any early return.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
+        fs::create_dir_all(parent)?;
     }
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("settings.json");
     let tmp_path = path.with_file_name(format!(".{file_name}.{pid}.{seq}.tmp"));
+    let guard = std::mem::DropGuard::new(tmp_path, |p| {
+        let _ = fs::remove_file(p);
+    });
 
-    let write_tmp = (|| -> io::Result<()> {
-        let mut f = File::create(&tmp_path)?;
+    {
+        let mut f = File::create(&*guard)?;
         f.write_all(bytes)?;
-        let _ = f.sync_all();
-        Ok(())
-    })();
-
-    if write_tmp.is_ok() {
-        if fs::rename(&tmp_path, path).is_ok() {
-            return Ok(());
-        }
-        // On Windows, replacing a read-only file via rename can fail; clear read-only and retry.
-        if let Ok(metadata) = fs::metadata(path) {
-            let mut permissions = metadata.permissions();
-            #[allow(clippy::permissions_set_readonly_false)]
-            permissions.set_readonly(false);
-            let _ = fs::set_permissions(path, permissions);
-        }
-        if fs::rename(&tmp_path, path).is_ok() {
-            return Ok(());
-        }
-        let _ = fs::remove_file(&tmp_path);
-    } else {
-        let _ = fs::remove_file(&tmp_path);
+        f.sync_all()?;
     }
 
-    // Fallback: direct write if the filesystem does not support atomic rename on this path.
-    fs::write(path, bytes)
+    let mut last_err = None;
+    for attempt in 0..3 {
+        match fs::rename(&*guard, path) {
+            Ok(()) => {
+                let _ = std::mem::DropGuard::dismiss(guard);
+                return Ok(());
+            }
+            Err(err) => {
+                if attempt == 0
+                    && let Ok(metadata) = fs::metadata(path)
+                {
+                    let mut permissions = metadata.permissions();
+                    if permissions.readonly() {
+                        #[allow(clippy::permissions_set_readonly_false)]
+                        permissions.set_readonly(false);
+                        let _ = fs::set_permissions(path, permissions);
+                    }
+                }
+                last_err = Some(err);
+                if attempt < 2 {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| io::Error::other("atomic rename failed")))
 }
 
 fn now_unix() -> u64 {
@@ -431,8 +438,11 @@ impl Settings {
         }
         fix(&mut self.window.width, 480.0, 16384.0, 1180.0);
         fix(&mut self.window.height, 320.0, 16384.0, 700.0);
-        self.favorites.retain(|f| !f.trim().is_empty());
-        self.favorites.dedup();
+        let valid_pos = |p: Option<f32>| p.filter(|v| v.is_finite() && (-16_384.0..=16_384.0).contains(v));
+        self.window.x = valid_pos(self.window.x);
+        self.window.y = valid_pos(self.window.y);
+        let mut seen = std::collections::HashSet::new();
+        self.favorites.retain(|f| !f.trim().is_empty() && seen.insert(f.clone()));
     }
 }
 
@@ -482,8 +492,24 @@ impl History {
         Self::path().map(|p| Self::load_from(&p)).unwrap_or_default()
     }
 
+    /// Loads from `path`. A corrupt file is renamed to `*.json.bak` and an empty history is returned.
     pub fn load_from(path: &Path) -> Self {
-        fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        let Ok(bytes) = fs::read(path) else { return Self::default() };
+        match serde_json::from_slice::<Self>(&bytes) {
+            Ok(mut h) => {
+                h.entries.retain(|e| !e.source.trim().is_empty());
+                for e in &mut h.entries {
+                    e.position = if e.position.is_finite() { e.position.max(0.0) } else { 0.0 };
+                    e.duration = if e.duration.is_finite() { e.duration.max(0.0) } else { 0.0 };
+                }
+                h.entries.truncate(HISTORY_CAP);
+                h
+            }
+            Err(_) => {
+                let _ = fs::rename(path, path.with_extension("json.bak"));
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -600,12 +626,17 @@ mod tests {
         let mut s = Settings { volume: 99.0, ui_scale: f32::NAN, seek_steps: [f64::NAN, -4.0, 1e9], ..Settings::default() };
         s.eq.gains_db[0] = 400.0;
         s.window.width = 1.0;
+        s.window.x = Some(f32::NAN);
+        s.window.y = Some(99_999.0);
+        s.favorites = vec!["/a.mkv".into(), "/b.mkv".into(), "  ".into(), "/a.mkv".into()];
         s.sanitize();
         assert_eq!(s.volume, 2.0);
         assert_eq!(s.ui_scale, 1.0);
         assert_eq!(s.seek_steps, [5.0, 0.5, 3600.0]);
         assert_eq!(s.eq.gains_db[0], 12.0);
         assert_eq!(s.window.width, 480.0);
+        assert_eq!((s.window.x, s.window.y), (None, None));
+        assert_eq!(s.favorites, vec!["/a.mkv", "/b.mkv"]);
     }
 
     #[test]
