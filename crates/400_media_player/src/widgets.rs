@@ -154,7 +154,7 @@ pub fn play_button(ui: &mut Ui, p: &Palette, playing: bool, busy: bool, size: f3
         if busy {
             let time = ui.input(|i| i.time) as f32;
             spinner(ui.painter(), center, r + 4.0, 2.0, p.accent_glass, time);
-            ui.ctx().request_repaint();
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
         }
     }
     resp.on_hover_ui(|ui| tooltip(ui, p, tip, shortcut.as_deref()))
@@ -477,22 +477,33 @@ impl<'a> ThinSlider<'a> {
 
     pub fn show(self, ui: &mut Ui, p: &Palette) -> Response {
         let (lo, hi) = (*self.range.start(), *self.range.end());
+        let span = hi - lo;
+        if !self.value.is_finite() {
+            *self.value = lo;
+        }
         let thick = 22.0;
         let size = if self.vertical { vec2(thick, self.length) } else { vec2(self.length, thick) };
         let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let inset = 8.0;
         let (a, b) = if self.vertical { (rect.bottom() - inset, rect.top() + inset) } else { (rect.left() + inset, rect.right() - inset) };
-        let to_pos = |v: f32| egui::lerp(a..=b, ((v - lo) / (hi - lo)).clamp(0.0, 1.0));
+        let to_pos = |v: f32| {
+            let frac = if span.abs() > f32::EPSILON { ((v - lo) / span).clamp(0.0, 1.0) } else { 0.0 };
+            egui::lerp(a..=b, frac)
+        };
         if (resp.dragged() || resp.clicked() || resp.is_pointer_button_down_on())
+            && (b - a).abs() > f32::EPSILON
+            && span.abs() > f32::EPSILON
             && let Some(pt) = resp.interact_pointer_pos()
         {
             let along = if self.vertical { pt.y } else { pt.x };
-            let mut v = lo + ((along - a) / (b - a)).clamp(0.0, 1.0) * (hi - lo);
-            if let Some(s) = self.step {
+            let mut v = lo + ((along - a) / (b - a)).clamp(0.0, 1.0) * span;
+            if let Some(s) = self.step
+                && s > 0.0
+            {
                 v = (v / s).round() * s;
             }
             if let Some(d) = self.detent
-                && (v - d).abs() < (hi - lo) * 0.025
+                && (v - d).abs() < span * 0.025
             {
                 v = d;
             }

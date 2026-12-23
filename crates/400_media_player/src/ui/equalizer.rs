@@ -102,7 +102,7 @@ fn eq_body(ui: &mut Ui, p: &Palette, eq: &mut EqSettings) {
             ui.spacing_mut().item_spacing.x = 0.0;
             let total = ui.available_width();
             let preamp_w = 70.0;
-            let band_w = ((total - preamp_w - 18.0) / EQ_BANDS as f32).floor();
+            let band_w = ((total - preamp_w - 18.0) / EQ_BANDS as f32).floor().max(24.0);
 
             // Preamp.
             ui.allocate_ui(vec2(preamp_w, slider_len + 60.0), |ui| {

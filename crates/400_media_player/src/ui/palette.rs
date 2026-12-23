@@ -190,6 +190,7 @@ impl MediaPlayer400App {
         let (down, up, enter, page_down, page_up) =
             ctx.input(|i| (i.key_pressed(Key::ArrowDown), i.key_pressed(Key::ArrowUp), i.key_pressed(Key::Enter), i.key_pressed(Key::PageDown), i.key_pressed(Key::PageUp)));
         let n = results.len();
+        state.selected = state.selected.min(n.saturating_sub(1));
         let mut moved = false;
         if n > 0 {
             if down {
@@ -209,7 +210,6 @@ impl MediaPlayer400App {
                 moved = true;
             }
         }
-        state.selected = state.selected.min(n.saturating_sub(1));
 
         // Scrim.
         let mut close = false;

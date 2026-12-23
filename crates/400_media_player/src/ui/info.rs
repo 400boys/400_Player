@@ -1,4 +1,4 @@
-//! The media information window: what FFmpeg found in the file, stream by stream.
+//! The media information window: what the pure-Rust engine found in the file, stream by stream.
 
 use egui::{Align, Context, FontId, Layout, RichText, Ui, vec2};
 use media_player_400_core::time::{format_clock, format_duration_long};
@@ -138,8 +138,10 @@ pub fn sections(m: &MediaInfo) -> Vec<Section> {
     }
 
     if !m.metadata.is_empty() {
-        let rows = m.metadata.iter().filter(|(_, v)| !v.trim().is_empty()).map(|(k, v)| (capitalize(k), v.clone())).collect();
-        out.push(Section { title: t(T::InfoMetadata).to_owned(), icon: icons::LIST_BULLETS, rows });
+        let rows: Vec<_> = m.metadata.iter().filter(|(_, v)| !v.trim().is_empty()).map(|(k, v)| (capitalize(k), v.clone())).collect();
+        if !rows.is_empty() {
+            out.push(Section { title: t(T::InfoMetadata).to_owned(), icon: icons::LIST_BULLETS, rows });
+        }
     }
     out
 }

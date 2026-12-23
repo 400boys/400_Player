@@ -71,6 +71,38 @@ impl MediaPlayer400App {
             self.view.pan += resp.drag_delta();
             ctx.set_cursor_icon(CursorIcon::Grabbing);
         }
+        // Mouse wheel directly over the picture (not over floating menus, dock, drawer, or modals):
+        // volume, or zoom with Ctrl. Also accepts synthetic wheel events with no pointer position.
+        if !modal && self.menu.is_none() && (resp.hovered() || ctx.pointer_latest_pos().is_none()) {
+            let wheel: Vec<(f32, bool)> = ctx.input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        egui::Event::MouseWheel { unit, delta, modifiers, .. } => {
+                            let notches = match unit {
+                                egui::MouseWheelUnit::Line => delta.y,
+                                egui::MouseWheelUnit::Page => delta.y * 3.0,
+                                egui::MouseWheelUnit::Point => delta.y / 40.0,
+                            };
+                            Some((notches, modifiers.command))
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            });
+            for (notches, ctrl) in wheel {
+                if ctrl {
+                    self.zoom_by(1.1f32.powf(notches));
+                } else {
+                    self.scroll_acc += notches;
+                    while self.scroll_acc.abs() >= 1.0 {
+                        let dir = self.scroll_acc.signum();
+                        self.scroll_acc -= dir;
+                        self.change_volume(dir);
+                    }
+                }
+            }
+        }
         let _ = now;
     }
 
@@ -103,12 +135,13 @@ impl MediaPlayer400App {
             for bm in &cue.bitmaps {
                 let cw = bm.canvas_w.max(1) as f32;
                 let ch = bm.canvas_h.max(1) as f32;
-                let sx = picture.width() / cw;
-                let sy = picture.height() / ch;
-                let rw = (bm.w as f32 * sx).max(1.0);
-                let rh = (bm.h as f32 * sy).max(1.0);
-                let rx = (picture.left() + bm.x as f32 * sx).clamp(picture.left(), (picture.right() - rw).max(picture.left()));
-                let mut ry = (picture.top() + bm.y as f32 * sy).clamp(picture.top(), (picture.bottom() - rh).max(picture.top()));
+                let s = (picture.width() / cw).min(picture.height() / ch);
+                let ox = picture.left() + (picture.width() - cw * s) * 0.5;
+                let oy = picture.top() + (picture.height() - ch * s) * 0.5;
+                let rw = (bm.w as f32 * s).max(1.0);
+                let rh = (bm.h as f32 * s).max(1.0);
+                let rx = (ox + bm.x as f32 * s).clamp(picture.left(), (picture.right() - rw).max(picture.left()));
+                let mut ry = (oy + bm.y as f32 * s).clamp(picture.top(), (picture.bottom() - rh).max(picture.top()));
                 if let Some(dock) = self.dock_rect
                     && ry + rh > dock.top() - 10.0
                     && bm.y as f32 > ch * 0.5
@@ -248,7 +281,7 @@ impl MediaPlayer400App {
         spinner(painter, c, 22.0, 3.0, fade(p.accent_glass, t_visible), now as f32);
         let label = if self.snap.state == PlayState::Buffering { t(T::Buffering) } else { t(T::Opening) };
         shadowed(painter, pos2(c.x, c.y + 62.0), label, 13.5, fade(Color32::from_white_alpha(210), t_visible));
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_after(std::time::Duration::from_millis(16));
     }
 
     fn draw_ended(&mut self, ui: &mut Ui, painter: &Painter, stage: Rect) {
@@ -270,10 +303,14 @@ impl MediaPlayer400App {
 
     fn draw_failed(&mut self, ui: &mut Ui, stage: Rect) {
         let p = self.pal.clone();
-        let w = 440.0f32.min(stage.width() - 40.0);
-        let rect = Rect::from_center_size(stage.center(), vec2(w, 210.0));
+        let detail = self.last_error.clone();
+        let source = self.source.clone();
+        let w = 480.0f32.min(stage.width() - 40.0);
+        let h = if detail.is_some() { 252.0 } else { 210.0 };
+        let rect = Rect::from_center_size(stage.center(), vec2(w, h));
         let mut stop = false;
         let mut open = false;
+        let mut copy_text: Option<String> = None;
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             p.glass_frame().inner_margin(egui::Margin::same(22)).show(ui, |ui| {
                 ui.set_width(w - 44.0);
@@ -281,14 +318,35 @@ impl MediaPlayer400App {
                     ui.label(widgets::icon_text(icons::WARNING_CIRCLE, 38.0, p.danger));
                     ui.add_space(4.0);
                     ui.label(egui::RichText::new(t(T::PlaybackFailed)).font(FontId::new(19.0, fonts::semibold())).color(p.glass_text));
-                    let name = self.source.as_deref().map(file_name_of).unwrap_or_default();
-                    ui.label(egui::RichText::new(crate::util::ellipsize_middle(&name, 52)).size(13.0).color(p.glass_dim));
+                    let name = source.as_deref().map(file_name_of).unwrap_or_default();
+                    ui.label(egui::RichText::new(crate::util::ellipsize_middle(&name, 56)).size(13.0).color(p.glass_dim));
+                    if let Some(err) = &detail {
+                        ui.add_space(4.0);
+                        ui.label(egui::RichText::new(crate::util::ellipsize_middle(err, 96)).size(11.5).color(fade(p.danger, 0.9))).on_hover_text(err);
+                    }
                     ui.add_space(10.0);
-                    let bw = [button_width(ui, t(T::OpenFile), true), button_width(ui, t(T::Close), false)];
+                    let show_copy = detail.is_some() || source.is_some();
+                    let w_open = button_width(ui, t(T::OpenFile), true);
+                    let w_copy = if show_copy { button_width(ui, t(T::Copy), true) + 8.0 } else { 0.0 };
+                    let w_close = button_width(ui, t(T::Close), false);
+                    let total_w = w_open + w_copy + w_close + 10.0;
                     ui.horizontal(|ui| {
-                        ui.add_space(((w - 44.0 - bw[0] - bw[1] - 10.0) * 0.5).max(0.0));
+                        ui.add_space(((w - 44.0 - total_w) * 0.5).max(0.0));
                         if button(ui, &p, Some(icons::FOLDER_OPEN), t(T::OpenFile), true).clicked() {
                             open = true;
+                        }
+                        if show_copy && button(ui, &p, Some(icons::COPY), t(T::Copy), false).clicked() {
+                            let mut payload = String::new();
+                            if let Some(src) = &source {
+                                payload.push_str(src);
+                            }
+                            if let Some(err) = &detail {
+                                if !payload.is_empty() {
+                                    payload.push('\n');
+                                }
+                                payload.push_str(err);
+                            }
+                            copy_text = Some(payload);
                         }
                         if button(ui, &p, None, t(T::Close), false).clicked() {
                             stop = true;
@@ -297,6 +355,10 @@ impl MediaPlayer400App {
                 });
             });
         });
+        if let Some(text) = copy_text {
+            ui.ctx().copy_text(text);
+            self.osd(icons::COPY, t(T::CopiedToClipboard), None);
+        }
         if open {
             self.run(crate::actions::Action::OpenFile);
         }

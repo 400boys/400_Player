@@ -13,7 +13,7 @@ use crate::i18n::{self, Key as T, t, tf};
 use crate::theme::{self, Palette, fade, fonts, mix};
 use crate::ui::icons;
 use crate::util::ellipsize_middle;
-use crate::widgets::{self, IconButton, button, button_width, icon_text, kbd};
+use crate::widgets::{self, button, button_width, kbd};
 
 /// What one card of the "recent" list asks for.
 enum RecentAction {
@@ -79,20 +79,36 @@ impl MediaPlayer400App {
             let gap = 10.0;
             let widths: Vec<f32> = labels.iter().map(|(i, l, ..)| button_width(ui, l, true) + if *i == icons::FILE_VIDEO { 8.0 } else { 0.0 }).collect();
             let row_w: f32 = widths.iter().sum::<f32>() + gap * (labels.len() as f32 - 1.0);
-            let (row, _) = ui.allocate_exact_size(vec2(col_w, 40.0), Sense::hover());
-            let mut x = row.center().x - row_w * 0.5;
-            for (i, (icon, label, primary, act)) in labels.iter().enumerate() {
-                let r = Rect::from_min_size(pos2(x, row.top()), vec2(widths[i], 40.0));
-                let resp = ui.scope_builder(UiBuilder::new().max_rect(r), |ui| button(ui, &p, Some(*icon), label, *primary)).inner;
-                if resp.clicked() {
-                    if let Some(a) = act {
-                        open_actions.push(*a);
-                    } else {
-                        self.settings.advanced_mode = true;
-                        self.touch_settings();
+            if row_w <= col_w {
+                let (row, _) = ui.allocate_exact_size(vec2(col_w, 40.0), Sense::hover());
+                let mut x = row.center().x - row_w * 0.5;
+                for (i, (icon, label, primary, act)) in labels.iter().enumerate() {
+                    let r = Rect::from_min_size(pos2(x, row.top()), vec2(widths[i], 40.0));
+                    let resp = ui.scope_builder(UiBuilder::new().max_rect(r), |ui| button(ui, &p, Some(*icon), label, *primary)).inner;
+                    if resp.clicked() {
+                        if let Some(a) = act {
+                            open_actions.push(*a);
+                        } else {
+                            self.settings.advanced_mode = true;
+                            self.touch_settings();
+                        }
                     }
+                    x += widths[i] + gap;
                 }
-                x += widths[i] + gap;
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(gap, 8.0);
+                    for (icon, label, primary, act) in &labels {
+                        if button(ui, &p, Some(*icon), label, *primary).clicked() {
+                            if let Some(a) = act {
+                                open_actions.push(*a);
+                            } else {
+                                self.settings.advanced_mode = true;
+                                self.touch_settings();
+                            }
+                        }
+                    }
+                });
             }
 
             let (hint, _) = ui.allocate_exact_size(vec2(col_w, 24.0), Sense::hover());
@@ -220,7 +236,8 @@ pub fn paint_logo(ui: &mut Ui, rect: Rect, p: &Palette) {
 fn recent_card(ui: &mut Ui, p: &Palette, e: &HistoryEntry, width: f32) -> Option<RecentAction> {
     let height = 56.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
-    let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), resp.hovered(), 0.12);
+    let is_hovered = resp.hovered() || ui.rect_contains_pointer(rect);
+    let hover = ui.ctx().animate_bool_with_time(resp.id.with("hover"), is_hovered, 0.12);
     let cr = CornerRadius::same(theme::radius::CARD);
     ui.painter().rect_filled(rect, cr, mix(fade(p.raised, 0.78), p.hover, hover));
     ui.painter().rect_stroke(rect, cr, Stroke::new(1.0, mix(p.border, p.accent, hover * 0.55)), StrokeKind::Inside);
@@ -265,12 +282,14 @@ fn recent_card(ui: &mut Ui, p: &Palette, e: &HistoryEntry, width: f32) -> Option
     }
 
     let mut result = None;
+    let mut over_action = false;
     if hover > 0.01 {
         // Restart and remove appear on hover, over the right edge.
         let mut x = rect.right() - 12.0 - 30.0;
         let tint = hover;
         let remove = Rect::from_min_size(pos2(x, rect.center().y - 15.0), vec2(30.0, 30.0));
         let r = ui.interact(remove, resp.id.with("remove"), Sense::click());
+        over_action |= r.hovered();
         ui.painter().text(
             remove.center(),
             Align2::CENTER_CENTER,
@@ -281,12 +300,12 @@ fn recent_card(ui: &mut Ui, p: &Palette, e: &HistoryEntry, width: f32) -> Option
         if r.clicked() {
             result = Some(RecentAction::Remove(e.source.clone()));
         }
-        let r = r.on_hover_text(t(T::RemoveFromList));
-        let _ = r;
+        let _ = r.on_hover_text(t(T::RemoveFromList));
         if e.position >= 10.0 && e.progress() < 0.97 {
             x -= 34.0;
             let restart = Rect::from_min_size(pos2(x, rect.center().y - 15.0), vec2(30.0, 30.0));
             let r = ui.interact(restart, resp.id.with("restart"), Sense::click());
+            over_action |= r.hovered();
             ui.painter().text(
                 restart.center(),
                 Align2::CENTER_CENTER,
@@ -300,9 +319,8 @@ fn recent_card(ui: &mut Ui, p: &Palette, e: &HistoryEntry, width: f32) -> Option
             let _ = r.on_hover_text(t(T::PlayFromStart));
         }
     }
-    if result.is_none() && resp.clicked() {
+    if result.is_none() && !over_action && resp.clicked() {
         result = Some(RecentAction::Play(e.source.clone()));
     }
-    let _ = (IconButton::new(icons::X), icon_text(icons::X, 1.0, Color32::WHITE));
     result
 }

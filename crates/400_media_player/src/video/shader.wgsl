@@ -61,7 +61,7 @@ fn pq_eotf(e: vec3<f32>) -> vec3<f32> {
     let c3 = 18.6875;
     let ep = pow(max(e, vec3<f32>(0.0)), vec3<f32>(1.0 / m2));
     let num = max(ep - vec3<f32>(c1), vec3<f32>(0.0));
-    let den = vec3<f32>(c2) - c3 * ep;
+    let den = max(vec3<f32>(c2) - c3 * ep, vec3<f32>(1e-6));
     return pow(num / den, vec3<f32>(1.0 / m1));
 }
 
@@ -218,7 +218,7 @@ fn shade(uv: vec2<f32>) -> vec3<f32> {
         rgb = (rgb - vec3<f32>(0.5)) * p.adjust.y + vec3<f32>(0.5) + vec3<f32>(p.adjust.x);
         let l = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
         rgb = mix(vec3<f32>(l), rgb, p.adjust.z);
-        rgb = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / p.adjust.w));
+        rgb = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / max(p.adjust.w, 0.05)));
     }
     return rgb;
 }
@@ -259,7 +259,7 @@ fn fs_video(in: VsOut) -> @location(0) vec4<f32> {
 // the result does not flicker on detailed content.
 @fragment
 fn fs_ambient_src(in: VsOut) -> @location(0) vec4<f32> {
-    let dims = vec2<f32>(p.tgt.y, p.tgt.z);
+    let dims = max(vec2<f32>(p.tgt.y, p.tgt.z), vec2<f32>(1.0));
     let texel = 1.0 / dims;
     var acc = vec3<f32>(0.0);
     for (var j = 0; j < 4; j = j + 1) {
@@ -274,7 +274,7 @@ fn fs_ambient_src(in: VsOut) -> @location(0) vec4<f32> {
 // Soft glow: a 3x3 tent blur of the tiny texture, a little more saturated, faded by `flags.w`.
 @fragment
 fn fs_ambient_draw(in: VsOut) -> @location(0) vec4<f32> {
-    let dims = vec2<f32>(p.tgt.y, p.tgt.z);
+    let dims = max(vec2<f32>(p.tgt.y, p.tgt.z), vec2<f32>(1.0));
     let texel = 1.0 / dims;
     var acc = vec3<f32>(0.0);
     var wsum = 0.0;

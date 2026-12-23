@@ -130,6 +130,7 @@ impl MediaPlayer400App {
                 let empty = self.playlist.is_empty();
                 if IconButton::new(icons::TRASH).size(34.0).enabled(!empty).tip(t(T::ClearPlaylist)).show(ui, p).clicked() {
                     self.playlist.clear();
+                    self.playlist_filter.clear();
                 }
                 if IconButton::new(icons::FLOPPY).size(34.0).enabled(!empty).tip(t(T::SavePlaylist)).show(ui, p).clicked() {
                     self.dialogs.save_playlist(self.settings.last_dir.clone());
@@ -154,7 +155,7 @@ impl MediaPlayer400App {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.playlist_filter)
                                 .frame(egui::Frame::NONE)
-                                .hint_text(egui::RichText::new(t(T::PaletteHint)).size(12.5).color(p.text_faint))
+                                .hint_text(egui::RichText::new(t(T::PlaylistFilterHint)).size(12.5).color(p.text_faint))
                                 .desired_width(edit_w),
                         );
                         if !self.playlist_filter.is_empty() && IconButton::new(icons::X).size(20.0).tip(t(T::Reset)).show(ui, p).clicked() {
@@ -221,6 +222,15 @@ impl MediaPlayer400App {
             .filter(|(_, it)| q_lower.is_empty() || it.display_name().to_lowercase().contains(&q_lower) || it.source.to_lowercase().contains(&q_lower))
             .collect();
         let can_drag = q_lower.is_empty();
+        if filtered.is_empty() {
+            ui.add_space(36.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new(icons::SEARCH.to_string()).font(FontId::new(28.0, fonts::icons())).color(p.text_faint));
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(t(T::PaletteNoResult)).font(FontId::new(14.0, fonts::medium())).color(p.text_dim));
+            });
+            return;
+        }
         area.show_rows(ui, ROW_HEIGHT, filtered.len(), |ui, range| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for row_i in range {
@@ -276,10 +286,12 @@ impl MediaPlayer400App {
                 }
 
                 // Remove button, only while the row is hot.
+                let mut over_remove = false;
                 if resp.hovered() && drag_from.is_none() {
                     let br = Rect::from_center_size(pos2(inner.right() - 20.0, inner.center().y), vec2(28.0, 28.0));
                     let br_resp = ui.interact(br, Id::unique(("pl-remove", item.id)), Sense::click());
-                    let bh = ui.ctx().animate_bool_with_time(br_resp.id.with("h"), br_resp.hovered(), 0.08);
+                    over_remove = br_resp.hovered();
+                    let bh = ui.ctx().animate_bool_with_time(br_resp.id.with("h"), over_remove, 0.08);
                     ui.painter().rect_filled(br, CornerRadius::same(8), fade(p.hover, bh));
                     ui.painter().text(br.center(), Align2::CENTER_CENTER, icons::X.to_string(), FontId::new(14.0, fonts::icons()), mix(p.text_faint, p.text, bh));
                     if br_resp.clicked() {
@@ -288,7 +300,7 @@ impl MediaPlayer400App {
                     }
                 }
 
-                if resp.clicked() {
+                if !over_remove && resp.clicked() {
                     cmds.push(RowCmd::Play(item.id));
                 }
                 resp.context_menu(|ui| {
@@ -313,7 +325,7 @@ impl MediaPlayer400App {
                     }
                 });
 
-                if can_drag && resp.drag_started() {
+                if can_drag && !over_remove && resp.drag_started() {
                     started_drag = Some(idx);
                 }
                 if drag_from.is_some()

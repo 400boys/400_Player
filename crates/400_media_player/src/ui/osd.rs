@@ -74,6 +74,9 @@ impl MediaPlayer400App {
             let appear = (age / 0.18).clamp(0.0, 1.0) as f32;
             let vanish = ((ttl - age) / 0.3).clamp(0.0, 1.0) as f32;
             let alpha = appear.min(vanish);
+            if alpha <= 0.0 {
+                continue;
+            }
             let slide = (1.0 - ease_out(appear)) * 26.0;
             let (icon, tint) = match kind {
                 ToastKind::Info => (icons::INFO, p.accent_glass),
@@ -204,7 +207,7 @@ fn level_bar(ui: &mut egui::Ui, p: &Palette, value: f32, tick: Option<f32>) {
         ui.painter().rect_filled(r, pill, fill);
     }
     if let Some(t) = tick {
-        let x = rect.left() + rect.width() * t;
+        let x = rect.left() + rect.width() * t.clamp(0.0, 1.0);
         ui.painter().rect_stroke(
             Rect::from_center_size(pos2(x, rect.center().y), vec2(2.0, 12.0)),
             CornerRadius::same(1),

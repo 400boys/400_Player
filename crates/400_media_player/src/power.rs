@@ -112,7 +112,7 @@ fn acquire(screen: bool) -> Result<Held, String> {
         .display(screen)
         .idle(!screen)
         .reason("Media playback")
-        .app_name("400_Player")
+        .app_name("400 Media Player")
         .app_reverse_domain(crate::APP_ID)
         .create()
         .map_err(|e| e.to_string())?;

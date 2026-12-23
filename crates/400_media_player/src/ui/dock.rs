@@ -114,6 +114,8 @@ impl MediaPlayer400App {
             } else if let Some(sd) = self.seek_drag.take() {
                 self.seek_to(sd.target, SeekMode::Accurate);
             }
+        } else {
+            self.seek_drag = None;
         }
 
         if !ui.is_rect_visible(rect) {
@@ -200,8 +202,8 @@ impl MediaPlayer400App {
         let tex = thumb.as_ref().map(|t| (self.thumbs.texture(ctx, t), t.image.width as f32, t.image.height as f32));
 
         let img_size = tex.map(|(_, w, h)| {
-            let s = (176.0 / w).min(120.0 / h).min(1.0f32.max(176.0 / w));
-            vec2((w * s).round(), (h * s).round())
+            let s = (176.0 / w.max(1.0)).min(120.0 / h.max(1.0));
+            vec2((w * s).round().max(1.0), (h * s).round().max(1.0))
         });
         let text_w = time_galley.size().x.max(chap_galley.as_ref().map_or(0.0, |g| g.size().x));
         let inner_w = img_size.map_or(0.0, |s| s.x).max(text_w + 4.0);

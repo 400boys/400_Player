@@ -77,6 +77,9 @@ impl MediaPlayer400App {
         // A press outside closes the menu — and must not also act on what is underneath.
         let rect = out.response.rect;
         let pressed_outside = ctx.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|pos| !rect.contains(pos)));
+        if menu.stack.len() > 1 && !ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(egui::Key::Backspace)) {
+            cmds.push(Cmd::Pop);
+        }
         let mut keep = true;
         if pressed_outside && now - menu.opened_at > 0.05 {
             keep = false;

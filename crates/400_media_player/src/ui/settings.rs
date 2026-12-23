@@ -97,6 +97,7 @@ impl MediaPlayer400App {
                 || s.audio_device != before.audio_device
                 || s.preferred_audio_langs != before.preferred_audio_langs
                 || s.preferred_sub_langs != before.preferred_sub_langs
+                || s.auto_load_subtitles != before.auto_load_subtitles
                 || s.generate_thumbnails != before.generate_thumbnails;
             let deinterlace = s.deinterlace != before.deinterlace;
             self.settings = s;
@@ -324,7 +325,7 @@ fn playback(ui: &mut Ui, p: &Palette, s: &mut Settings, view: &TabView) {
     setting_row(ui, p, t(T::VolumeStep), None, |ui| {
         let mut pct = s.volume_step * 100.0;
         if slider_control(ui, p, &mut pct, 1.0..=25.0, 1.0, |v| format!("{} %", v.round() as i32)) {
-            s.volume_step = (pct / 100.0 * 100.0).round() / 100.0;
+            s.volume_step = pct.round() / 100.0;
         }
     });
     switch_row(ui, p, t(T::Thumbnails), Some(t(T::ThumbnailsHint)), &mut s.generate_thumbnails);
@@ -365,7 +366,7 @@ fn audio(ui: &mut Ui, p: &Palette, s: &mut Settings, view: &TabView, req: &mut R
     setting_row(ui, p, t(T::Volume), None, |ui| {
         let mut pct = s.volume * 100.0;
         if slider_control(ui, p, &mut pct, 0.0..=200.0, 1.0, |v| format!("{} %", v.round() as i32)) {
-            s.volume = (pct / 100.0 * 100.0).round() / 100.0;
+            s.volume = pct.round() / 100.0;
         }
     });
 

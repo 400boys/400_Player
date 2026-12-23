@@ -16,6 +16,7 @@ pub enum Answer {
     },
     Folder {
         path: PathBuf,
+        found: Vec<PathBuf>,
         append: bool,
     },
     Subtitle(PathBuf),
@@ -24,6 +25,10 @@ pub enum Answer {
     ScreenshotFolder(PathBuf),
     ScreenshotSaved(PathBuf),
     ScreenshotFailed(String),
+    StartupFolder {
+        path: PathBuf,
+        found: Vec<PathBuf>,
+    },
 }
 
 /// Starts dialogs and collects what they return.
@@ -84,7 +89,17 @@ impl Dialogs {
                 d = d.set_directory(dir);
             }
             let f = pollster::block_on(d.pick_folder())?;
-            Some(Answer::Folder { path: f.path().to_path_buf(), append })
+            let path = f.path().to_path_buf();
+            let found = media_player_400_core::media_kind::scan_folder(&path, true);
+            Some(Answer::Folder { path, found, append })
+        });
+    }
+
+    /// Scans a dropped folder off the UI thread so large directories never freeze the interface.
+    pub fn scan_folder_async(&self, path: PathBuf, append: bool) {
+        self.spawn(move || {
+            let found = media_player_400_core::media_kind::scan_folder(&path, true);
+            Some(Answer::Folder { path, found, append })
         });
     }
 
@@ -137,6 +152,17 @@ impl Dialogs {
             Some(Answer::ScreenshotFolder(f.path().to_path_buf()))
         });
     }
+
+    /// Scans the remembered library folder off the UI thread so startup never stalls on slow disks.
+    pub fn scan_startup_folder(&self, path: PathBuf) {
+        self.spawn(move || {
+            if !path.is_dir() {
+                return None;
+            }
+            let found = media_player_400_core::media_kind::scan_folder(&path, true);
+            (!found.is_empty()).then_some(Answer::StartupFolder { path, found })
+        });
+    }
 }
 
 /// Every extension the player can open.
@@ -149,7 +175,7 @@ pub fn sanitize_file_name(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c }).collect();
     let trimmed = cleaned.trim().trim_matches('.').trim();
     let short: String = trimmed.chars().take(80).collect();
-    if short.is_empty() { "400_Player".to_owned() } else { short }
+    if short.is_empty() { "400 Media Player".to_owned() } else { short }
 }
 
 /// First free `dir/stem.png`, `dir/stem (2).png`…
@@ -198,7 +224,17 @@ pub fn reveal(path: &Path) {
 
 /// Opens a folder in the system file manager.
 pub fn open_dir(dir: &Path) {
-    reveal(dir);
+    use std::process::Command;
+    let result = if cfg!(target_os = "windows") {
+        Command::new("explorer").arg(dir).spawn()
+    } else if cfg!(target_os = "macos") {
+        Command::new("open").arg(dir).spawn()
+    } else {
+        Command::new("xdg-open").arg(dir).spawn()
+    };
+    if let Err(e) = result {
+        tracing::warn!("cannot open folder {}: {e}", dir.display());
+    }
 }
 
 #[cfg(test)]
@@ -209,7 +245,7 @@ mod tests {
     fn file_names_are_portable() {
         assert_eq!(sanitize_file_name("a/b\\c:d*e?f\"g<h>i|j"), "a_b_c_d_e_f_g_h_i_j");
         assert_eq!(sanitize_file_name("  ..hidden.. "), "hidden");
-        assert_eq!(sanitize_file_name(""), "400_Player");
+        assert_eq!(sanitize_file_name(""), "400 Media Player");
         assert_eq!(sanitize_file_name(&"x".repeat(200)).chars().count(), 80);
         assert_eq!(sanitize_file_name("Été – Ça va ?"), "Été – Ça va _");
     }

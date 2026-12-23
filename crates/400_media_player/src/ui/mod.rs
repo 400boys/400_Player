@@ -120,38 +120,21 @@ impl MediaPlayer400App {
             .input(|i| (i.events.clone(), i.pointer.delta() != Vec2::ZERO || i.pointer.any_pressed(), !i.raw.hovered_files.is_empty(), i.raw.dropped_files.clone(), i.modifiers));
         self.drop_hover = hovered;
 
-        // Mouse wheel: `(notches, ctrl held)`; a notch is one line of a wheel or ~40 points of a trackpad.
-        let wheel: Vec<(f32, bool)> = events
-            .iter()
-            .filter_map(|e| match e {
-                Event::MouseWheel { unit, delta, modifiers, .. } => {
-                    let notches = match unit {
-                        egui::MouseWheelUnit::Line => delta.y,
-                        egui::MouseWheelUnit::Page => delta.y * 3.0,
-                        egui::MouseWheelUnit::Point => delta.y / 40.0,
-                    };
-                    Some((notches, modifiers.command))
-                }
-                _ => None,
-            })
-            .collect();
-
         let typing = ctx.egui_wants_keyboard_input();
         let key_activity = events.iter().any(|e| matches!(e, Event::Key { pressed: true, .. }));
-        if moved || key_activity || !wheel.is_empty() {
+        let has_wheel = events.iter().any(|e| matches!(e, Event::MouseWheel { .. }));
+        if moved || key_activity || has_wheel {
             self.wake_controls();
         }
 
-        // Escape closes the topmost layer, then returns to the list if playing, or leaves full screen.
+        // Escape closes the topmost layer, then exits fullscreen without stopping playback, and
+        // when already windowed stops playback to return to the welcome/library view.
         let escape = events.iter().any(|e| matches!(e, Event::Key { key: Key::Escape, pressed: true, repeat: false, .. }));
         if escape && !self.dismiss_top_layer() {
-            if self.source.is_some() {
-                if self.fullscreen {
-                    self.set_fullscreen(false);
-                }
-                self.stop();
-            } else if self.fullscreen {
+            if self.fullscreen {
                 self.set_fullscreen(false);
+            } else if self.source.is_some() {
+                self.stop();
             }
         }
 
@@ -172,28 +155,12 @@ impl MediaPlayer400App {
             }
         }
 
-        // Mouse wheel over the picture: volume, or zoom with Ctrl.
-        if !wheel.is_empty() && !ctx.is_pointer_over_egui() && self.source.is_some() && !self.windows.any_modal() {
-            for (notches, ctrl) in wheel {
-                if ctrl {
-                    self.zoom_by(1.1f32.powf(notches));
-                } else {
-                    self.scroll_acc += notches;
-                    while self.scroll_acc.abs() >= 1.0 {
-                        let dir = self.scroll_acc.signum();
-                        self.scroll_acc -= dir;
-                        self.change_volume(dir);
-                    }
-                }
-            }
-        }
-
         // Files dropped on the window: replace the queue, or add to it with Shift held.
         if !dropped.is_empty() {
             let inputs: Vec<String> = dropped.iter().map(|f| f.path().to_string_lossy().into_owned()).filter(|p| !p.is_empty()).collect();
             if !inputs.is_empty() {
                 if inputs.len() == 1 && std::path::Path::new(&inputs[0]).is_dir() {
-                    self.open_folder_path(std::path::Path::new(&inputs[0]), modifiers.shift);
+                    self.dialogs.scan_folder_async(std::path::PathBuf::from(&inputs[0]), modifiers.shift);
                 } else {
                     self.open_inputs(inputs, modifiers.shift);
                 }

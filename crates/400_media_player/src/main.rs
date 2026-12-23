@@ -37,33 +37,27 @@ pub const APP_ID: &str = "400_media_player";
 fn main() -> Result<()> {
     install_panic_hook();
     if let Err(err) = run_main() {
-        let msg = format!("400_Player startup error: {err:#}\n");
+        let msg = format!("400 Media Player startup error: {err:#}\n");
         eprintln!("\n============================================================================");
         eprintln!("{msg}");
         eprintln!("============================================================================");
         write_crash_log(&msg);
-        pause_console_on_error();
+        pause_console_on_error(&msg);
         return Err(err);
     }
     Ok(())
 }
 
 fn write_crash_log(msg: &str) {
-    for name in ["400_Player-crash.log", "400player-crash.log"] {
-        let _ = std::fs::write(name, msg);
-        if let Ok(exe) = std::env::current_exe()
-            && let Some(dir) = exe.parent()
-        {
-            let _ = std::fs::write(dir.join(name), msg);
-        }
+    let dir = dirs::data_local_dir().map(|d| d.join(APP_ID).join("logs")).unwrap_or_else(|| std::env::temp_dir().join(APP_ID));
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = std::fs::write(dir.join("crash.log"), msg);
     }
 }
 
-fn pause_console_on_error() {
+fn pause_console_on_error(msg: &str) {
     if cfg!(target_os = "windows") {
-        eprintln!("\n[400_Player] Une erreur est survenue. Appuyez sur Entree pour fermer cette fenetre...");
-        let mut line = String::new();
-        let _ = std::io::stdin().read_line(&mut line);
+        let _ = rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("400 Media Player").set_description(msg).set_buttons(rfd::MessageButtons::Ok).show();
     }
 }
 
@@ -71,7 +65,7 @@ fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let bt = std::backtrace::Backtrace::force_capture();
-        let msg = format!("400_Player panic: {info}\nBacktrace:\n{bt}\n");
+        let msg = format!("400 Media Player panic: {info}\nBacktrace:\n{bt}\n");
         eprintln!("\n============================================================================");
         eprintln!("{msg}");
         eprintln!("============================================================================");
@@ -83,7 +77,7 @@ fn install_panic_hook() {
 fn run_main() -> Result<()> {
     let cli = Cli::parse();
     init_logging();
-    eprintln!("[400_Player] Demarrage de 400_Player v{} (100% Pur Rust, 0 DLL)...", env!("CARGO_PKG_VERSION"));
+    tracing::info!("starting 400 Media Player v{} (100% pure Rust, standalone)", env!("CARGO_PKG_VERSION"));
     media_player_400_engine::init();
 
     if cli.info {
@@ -118,9 +112,9 @@ fn run_main() -> Result<()> {
         service = desktop::Service::start();
     }
 
-    eprintln!("[400_Player] Initialisation de la fenetre graphique et du GPU (WGPU)...");
+    tracing::info!("initialising window and wgpu renderer");
     let options = native_options(&settings);
-    eframe::run_native("400_Player", options, Box::new(move |cc| Ok(Box::new(MediaPlayer400App::new(cc, &cli, settings, ephemeral, service)))))
+    eframe::run_native("400 Media Player", options, Box::new(move |cc| Ok(Box::new(MediaPlayer400App::new(cc, &cli, settings, ephemeral, service)))))
         .map_err(|e| anyhow::anyhow!("{e}"))
         .context("the window could not be created (is a graphics driver with Vulkan, Metal or DirectX 12 installed?)")?;
     // A script run (`--automation`) reports its failed expectations through the exit code.
@@ -163,10 +157,10 @@ fn window_icon() -> Option<egui::IconData> {
 
 fn native_options(settings: &Settings) -> eframe::NativeOptions {
     let w = &settings.window;
-    let width = w.width.clamp(640.0, 1920.0);
-    let height = w.height.clamp(400.0, 1080.0);
+    let width = w.width.clamp(480.0, 16384.0);
+    let height = w.height.clamp(320.0, 16384.0);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("400_Player")
+        .with_title("400 Media Player")
         .with_app_id(APP_ID)
         .with_inner_size([width, height])
         .with_min_inner_size([480.0, 320.0])
@@ -174,7 +168,12 @@ fn native_options(settings: &Settings) -> eframe::NativeOptions {
         .with_visible(true)
         .with_decorations(!settings.custom_titlebar)
         .with_drag_and_drop(true);
-    if let (Some(x), Some(y)) = (w.x, w.y) {
+    if let (Some(x), Some(y)) = (w.x, w.y)
+        && x.is_finite()
+        && y.is_finite()
+        && (-16_384.0..=16_384.0).contains(&x)
+        && (-16_384.0..=16_384.0).contains(&y)
+    {
         viewport = viewport.with_position([x, y]);
     }
     if let Some(icon) = window_icon() {
@@ -182,8 +181,10 @@ fn native_options(settings: &Settings) -> eframe::NativeOptions {
     }
 
     let mut setup = WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends =
-        eframe::wgpu::Backends::from_env().unwrap_or(if cfg!(target_os = "windows") { eframe::wgpu::Backends::DX12 } else { eframe::wgpu::Backends::PRIMARY });
+    // On Windows, prefer DirectX 12 by default: it is native, supports 16-bit textures and WARP fallback,
+    // and avoids Intel UHD Vulkan ICD crashes (`igvk64.dll` 0xc0000005). Still overridable via `WGPU_BACKEND`.
+    let default_backends = if cfg!(target_os = "windows") { eframe::wgpu::Backends::DX12 } else { eframe::wgpu::Backends::PRIMARY };
+    setup.instance_descriptor.backends = eframe::wgpu::Backends::from_env().unwrap_or(default_backends);
     setup.power_preference = eframe::wgpu::PowerPreference::from_env().unwrap_or_default();
     let base = setup.device_descriptor.clone();
     setup.device_descriptor = Arc::new(move |adapter| {

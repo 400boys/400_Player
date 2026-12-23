@@ -115,7 +115,7 @@ pub fn t_in(k: Key, l: Language) -> &'static str {
 
 translations! {
     // ---- application -------------------------------------------------------------------------
-    AppName => ("400_Player", "400_Player"),
+    AppName => ("400 Media Player", "400 Media Player"),
     Tagline => ("Le lecteur multimédia, réinventé.", "The media player, reimagined."),
     Untitled => ("Sans titre", "Untitled"),
 
@@ -125,7 +125,7 @@ translations! {
     OpenFolder => ("Ouvrir un dossier…", "Open a folder…"),
     OpenUrl => ("Ouvrir une adresse réseau…", "Open a network URL…"),
     OpenUrlTitle => ("Ouvrir une adresse réseau", "Open a network URL"),
-    OpenUrlHint => ("http://, https://, rtsp://, … ou le chemin d'un fichier", "http://, https://, rtsp://, … or a file path"),
+    OpenUrlHint => ("http://… ou le chemin d'un fichier", "http://… or a file path"),
     OpenUrlConfirm => ("Ouvrir", "Open"),
     Cancel => ("Annuler", "Cancel"),
     Close => ("Fermer", "Close"),
@@ -226,6 +226,7 @@ translations! {
     Playlist => ("Liste de lecture", "Playlist"),
     PlaylistEmpty => ("La liste est vide", "The playlist is empty"),
     PlaylistEmptyHint => ("Ajoutez des fichiers ou déposez-les ici.", "Add files or drop them here."),
+    PlaylistFilterHint => ("Filtrer la liste de lecture…", "Filter the playlist…"),
     PlaylistCount => ("{0} éléments", "{0} items"),
     PlaylistCountOne => ("1 élément", "1 item"),
     PlaylistTotal => ("{0} éléments · {1}", "{0} items · {1}"),
@@ -279,6 +280,7 @@ translations! {
     Equalizer => ("Égaliseur", "Equaliser"),
     ShowRemaining => ("Afficher le temps restant", "Show remaining time"),
     ToggleControls => ("Afficher les commandes", "Show controls"),
+    BackToLibrary => ("Retour à la bibliothèque", "Back to library"),
 
     // ---- messages ----------------------------------------------------------------------------
     CannotOpen => ("Impossible d'ouvrir « {0} »", "Cannot open \"{0}\""),
@@ -500,7 +502,10 @@ translations! {
     Thumbnails => ("Aperçus sur la barre de progression", "Seek-bar previews"),
     ThumbnailsHint => ("Générés en arrière-plan pour les vidéos locales", "Generated in the background for local videos"),
     HwDecode => ("Décodage matériel", "Hardware decoding"),
-    HwDecodeHint => ("Utilise le décodeur de la carte graphique quand il existe", "Uses the graphics card's decoder when there is one"),
+    HwDecodeHint => (
+        "Le moteur autonome décode en pur Rust (logiciel) ; le mode matériel est expérimental (diagnostic)",
+        "The standalone engine decodes in pure Rust (software); hardware mode is experimental (diagnostic)"
+    ),
     HwDecodeHintSoftware => ("Aucun GPU sur cette machine : le décodage reste logiciel", "No GPU on this machine: decoding stays in software"),
     Deinterlace => ("Désentrelacement", "Deinterlacing"),
     DeinterlaceValue => ("Désentrelacement : {0}", "Deinterlacing: {0}"),
@@ -518,8 +523,8 @@ translations! {
     SectionDesktop => ("Bureau", "Desktop"),
     SingleInstance => ("Une seule fenêtre", "Single window"),
     SingleInstanceHint => (
-        "Ouvrir un fichier alors que 400_Player tourne l'envoie à la fenêtre déjà ouverte (au prochain lancement)",
-        "Opening a file while 400_Player runs sends it to the window that is already open (from the next launch)"
+        "Ouvrir un fichier alors que 400 Media Player tourne l'envoie à la fenêtre déjà ouverte (au prochain lancement)",
+        "Opening a file while 400 Media Player runs sends it to the window that is already open (from the next launch)"
     ),
     PreventSleepHint => ("Pendant la lecture, l'écran ne se met pas en veille", "The screen does not go to sleep while playing"),
     HwDecodeOff => ("Logiciel", "Software"),
@@ -564,8 +569,8 @@ translations! {
     AboutPlatform => ("Plateforme", "Platform"),
     AboutCredits => ("Crédits", "Credits"),
     AboutIndependent => (
-        "400_Player est une réécriture indépendante en Rust, inspirée de VLC. Il ne contient aucun code de VLC.",
-        "400_Player is an independent rewrite in Rust, inspired by VLC. It contains no VLC code."
+        "400 Media Player est une réécriture indépendante en Rust, inspirée de VLC. Il ne contient aucun code de VLC.",
+        "400 Media Player is an independent rewrite in Rust, inspired by VLC. It contains no VLC code."
     ),
     AboutBuiltWith => ("Construit avec", "Built with"),
 }

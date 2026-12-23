@@ -230,7 +230,7 @@ impl Root {
 
     #[zbus(property(emits_changed_signal = "const"))]
     fn identity(&self) -> String {
-        "400_Player".to_owned()
+        "400 Media Player".to_owned()
     }
 
     #[zbus(property(emits_changed_signal = "const"))]
@@ -855,7 +855,7 @@ mod tests {
         let client = bus.client();
 
         // Before anything plays.
-        assert_eq!(String::try_from(get(&client, BUS_NAME, ROOT_INTERFACE, "Identity")).unwrap(), "400_Player");
+        assert_eq!(String::try_from(get(&client, BUS_NAME, ROOT_INTERFACE, "Identity")).unwrap(), "400 Media Player");
         assert_eq!(String::try_from(get(&client, BUS_NAME, ROOT_INTERFACE, "DesktopEntry")).unwrap(), crate::APP_ID);
         assert_eq!(String::try_from(get(&client, BUS_NAME, PLAYER_INTERFACE, "PlaybackStatus")).unwrap(), "Stopped");
         assert!(bool::try_from(get(&client, BUS_NAME, PLAYER_INTERFACE, "CanControl")).unwrap());

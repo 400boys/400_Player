@@ -24,6 +24,42 @@ use crate::video::{VideoGpu, ViewState, gpu::supports_16bit};
 /// Maximum number of library preview thumbnails cached in VRAM at once.
 const MAX_LIBRARY_THUMBS: usize = 128;
 
+/// True LRU cache of library preview thumbnails uploaded as GPU textures.
+#[derive(Default)]
+pub struct LibraryThumbCache {
+    items: std::collections::HashMap<String, (TextureHandle, u64)>,
+    access_seq: u64,
+    tex_seq: u64,
+}
+
+impl LibraryThumbCache {
+    pub fn get(&mut self, key: &str) -> Option<&TextureHandle> {
+        let entry = self.items.get_mut(key)?;
+        self.access_seq = self.access_seq.wrapping_add(1);
+        entry.1 = self.access_seq;
+        Some(&entry.0)
+    }
+
+    pub fn insert(&mut self, ctx: &Context, key: String, img: &RgbaImage) {
+        self.insert_with_capacity(ctx, key, img, MAX_LIBRARY_THUMBS);
+    }
+
+    fn insert_with_capacity(&mut self, ctx: &Context, key: String, img: &RgbaImage, capacity: usize) {
+        if capacity > 0
+            && self.items.len() >= capacity
+            && !self.items.contains_key(&key)
+            && let Some(oldest_key) = self.items.iter().min_by_key(|(_, (_, seq))| *seq).map(|(k, _)| k.clone())
+        {
+            self.items.remove(&oldest_key);
+        }
+        self.tex_seq = self.tex_seq.wrapping_add(1);
+        self.access_seq = self.access_seq.wrapping_add(1);
+        let color_image = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.data);
+        let tex = ctx.load_texture(format!("lib-thumb-{}", self.tex_seq), color_image, egui::TextureOptions::LINEAR);
+        self.items.insert(key, (tex, self.access_seq));
+    }
+}
+
 /// What the GPU is, for the "about" page and the statistics.
 #[derive(Clone, Debug, Default)]
 pub struct GpuInfo {
@@ -160,6 +196,7 @@ pub struct MediaPlayer400App {
     pub ab: AbLoop,
     pub ab_cooldown_until: f64,
     pub failures: u32,
+    pub last_error: Option<String>,
     pub opening_since: Option<f64>,
     pub pending_start: Option<f64>,
     pub ended_handled: bool,
@@ -204,7 +241,7 @@ pub struct MediaPlayer400App {
     pub advanced_favorites: std::collections::HashSet<String>,
     pub folder_entries: Vec<media_player_400_core::settings::HistoryEntry>,
     pub current_folder: Option<std::path::PathBuf>,
-    pub library_thumbnails: std::collections::HashMap<String, TextureHandle>,
+    pub library_thumbnails: LibraryThumbCache,
     pub thumb_tx: std::sync::mpsc::Sender<ThumbResult>,
     pub thumb_rx: std::sync::mpsc::Receiver<ThumbResult>,
     pub thumb_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
@@ -296,6 +333,7 @@ impl MediaPlayer400App {
             ab: AbLoop::Off,
             ab_cooldown_until: 0.0,
             failures: 0,
+            last_error: None,
             opening_since: None,
             pending_start: None,
             ended_handled: false,
@@ -333,7 +371,7 @@ impl MediaPlayer400App {
             advanced_favorites,
             folder_entries: Vec::new(),
             current_folder: None,
-            library_thumbnails: std::collections::HashMap::new(),
+            library_thumbnails: LibraryThumbCache::default(),
             thumb_tx,
             thumb_rx,
             thumb_gen,
@@ -348,12 +386,11 @@ impl MediaPlayer400App {
         }
         app.apply_cli(cli, false);
         if app.settings.advanced_mode
+            && app.source.is_none()
+            && cli.inputs.is_empty()
             && let Some(last_dir) = app.settings.last_dir.clone()
         {
-            let path = std::path::PathBuf::from(last_dir);
-            if path.is_dir() {
-                app.open_folder_path(&path, false);
-            }
+            app.dialogs.scan_startup_folder(std::path::PathBuf::from(last_dir));
         }
         app.update_title();
         app
@@ -384,6 +421,7 @@ impl MediaPlayer400App {
         if minimized {
             return;
         }
+        let prev = self.settings.window.clone();
         let w = &mut self.settings.window;
         w.maximized = maximized;
         if !maximized && !fullscreen {
@@ -395,12 +433,17 @@ impl MediaPlayer400App {
                 w.height = r.height();
             }
             if let Some(r) = outer
-                && (0.0..=1600.0).contains(&r.min.x)
-                && (0.0..=900.0).contains(&r.min.y)
+                && r.min.x.is_finite()
+                && r.min.y.is_finite()
+                && (-16384.0..=16384.0).contains(&r.min.x)
+                && (-16384.0..=16384.0).contains(&r.min.y)
             {
                 w.x = Some(r.min.x);
                 w.y = Some(r.min.y);
             }
+        }
+        if *w != prev {
+            self.touch_settings();
         }
     }
 
@@ -422,15 +465,7 @@ impl MediaPlayer400App {
                 continue;
             }
             if let Some(img) = res.image {
-                if self.library_thumbnails.len() >= MAX_LIBRARY_THUMBS
-                    && !self.library_thumbnails.contains_key(&res.source)
-                    && let Some(first_key) = self.library_thumbnails.keys().next().cloned()
-                {
-                    self.library_thumbnails.remove(&first_key);
-                }
-                let color_image = egui::ColorImage::from_rgba_unmultiplied([img.width as usize, img.height as usize], &img.data);
-                let tex = ctx.load_texture(format!("lib-thumb-{}", self.library_thumbnails.len()), color_image, egui::TextureOptions::LINEAR);
-                self.library_thumbnails.insert(res.source.clone(), tex);
+                self.library_thumbnails.insert(ctx, res.source.clone(), &img);
             }
             for entry in &mut self.folder_entries {
                 if entry.source == res.source {
@@ -543,5 +578,25 @@ impl Drop for MediaPlayer400App {
             self.quitting = true;
             self.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn library_thumb_cache_evicts_least_recently_used() {
+        let ctx = Context::default();
+        let img = RgbaImage { width: 2, height: 2, data: vec![255; 16] };
+        let mut cache = LibraryThumbCache::default();
+        cache.insert_with_capacity(&ctx, "a".into(), &img, 2);
+        cache.insert_with_capacity(&ctx, "b".into(), &img, 2);
+        // Touch "a" so "b" becomes the least recently used.
+        assert!(cache.get("a").is_some());
+        cache.insert_with_capacity(&ctx, "c".into(), &img, 2);
+        assert!(cache.get("a").is_some(), "recently accessed entry stays");
+        assert!(cache.get("c").is_some(), "newly inserted entry stays");
+        assert!(cache.get("b").is_none(), "least recently used entry is evicted");
     }
 }

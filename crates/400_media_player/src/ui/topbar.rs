@@ -105,10 +105,10 @@ impl MediaPlayer400App {
 
             // --- left side: title -----------------------------------------------------------------------
             if has_media {
-                // Back to list button
+                // Back to library button
                 let back_r = Rect::from_min_size(pos2(bar.left() + 10.0, bar.top() + (BAR_HEIGHT - 32.0) * 0.5), vec2(32.0, 32.0));
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(back_r));
-                let btn = IconButton::new(icons::CARET_LEFT).size(32.0).tip("Retour à la liste (Échap)").glass();
+                let btn = IconButton::new(icons::CARET_LEFT).size(32.0).tip(t(T::BackToLibrary)).shortcut(Some("Esc".into())).glass();
                 if btn.show(&mut child, &p).clicked() {
                     actions.push(Action::Stop);
                 }
@@ -136,7 +136,7 @@ impl MediaPlayer400App {
                 let painter = ui.painter();
                 let (dim, strong) = if on_dark { (p.glass_dim, p.glass_text) } else { (p.text_dim, p.text) };
                 painter.circle_filled(pos2(bar.left() + 24.0, bar.center().y), 5.0, if on_dark { p.accent_glass } else { p.accent });
-                painter.text(pos2(bar.left() + 38.0, bar.center().y), Align2::LEFT_CENTER, "400_Player", FontId::new(13.5, fonts::semibold()), mix(dim, strong, 0.6));
+                painter.text(pos2(bar.left() + 38.0, bar.center().y), Align2::LEFT_CENTER, "400 Media Player", FontId::new(13.5, fonts::semibold()), mix(dim, strong, 0.6));
             }
         });
 

@@ -68,9 +68,9 @@ impl From<AccentArg> for Accent {
     }
 }
 
-/// 400_Player — a modern, fast media player.
+/// 400 Media Player — a modern, fast media player.
 #[derive(Parser, Clone, Debug, Default)]
-#[command(name = "400_Player", version, about, long_about = None, after_help = "Keyboard shortcuts: press F1 in the player, or Ctrl+K for the command palette.")]
+#[command(name = "400 Media Player", version, about, long_about = None, after_help = "Keyboard shortcuts: press F1 in the player, or Ctrl+K for the command palette.")]
 pub struct Cli {
     /// Files, folders, playlists (m3u, pls, xspf) or network URLs to play.
     #[arg(value_name = "FILE|URL")]
@@ -124,7 +124,7 @@ pub struct Cli {
     #[arg(short = 'a', long)]
     pub enqueue: bool,
 
-    /// Open a new window even if 400_Player is already running.
+    /// Open a new window even if 400 Media Player is already running.
     #[arg(long)]
     pub new_instance: bool,
 

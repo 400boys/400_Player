@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::ViewportCommand;
-use media_player_400_core::media_kind::{PathKind, classify, file_url_to_path, find_sibling_subtitles, is_file_url, is_url, scan_folder, subtitle_language_hint};
+use media_player_400_core::media_kind::{PathKind, classify, file_url_to_path, find_sibling_subtitles, is_file_url, is_text_subtitle, is_url, scan_folder, subtitle_language_hint};
 use media_player_400_core::playlist::{ImportedEntry, ItemId, RepeatMode, read_playlist_file};
 use media_player_400_core::settings::Settings;
 use media_player_400_core::subtitle::{Cue, SubtitleTrack};
@@ -196,7 +196,7 @@ impl MediaPlayer400App {
                     Ok(list) => entries.extend(list),
                     Err(e) => self.toast(ToastKind::Error, tf(T::CannotOpen, &[&file_name_of(&input)]), Some(e.to_string())),
                 },
-                // Anything else is handed to FFmpeg, which knows more formats than any list.
+                // Anything else is handed to the pure-Rust engine, which probes containers by magic bytes.
                 _ => {
                     if count == 1 {
                         single_local = Some(path.clone());
@@ -313,6 +313,7 @@ impl MediaPlayer400App {
         self.seek_drag = None;
         self.ended_handled = false;
         self.pending_start = None;
+        self.last_error = None;
         self.thumbs.clear();
         self.sub_bitmaps.clear();
         self.spectrum = Default::default();
@@ -450,6 +451,7 @@ impl MediaPlayer400App {
     fn on_event(&mut self, ev: Event, now: f64) {
         match ev {
             Event::Opened(info) => {
+                self.last_error = None;
                 let new_media = self.media.as_ref().is_none_or(|m| m.source != info.source);
                 if new_media {
                     self.on_new_media(&info);
@@ -475,6 +477,7 @@ impl MediaPlayer400App {
             }
             Event::Ended => self.on_ended(),
             Event::Error(detail) => {
+                self.last_error = Some(detail.clone());
                 let name = self.source.as_deref().map(file_name_of).unwrap_or_default();
                 self.toast(ToastKind::Error, tf(T::CannotOpen, &[&name]), Some(detail));
                 self.failures += 1;
@@ -544,18 +547,21 @@ impl MediaPlayer400App {
             Some(PathBuf::from(&src))
         };
         let Some(path) = path else { return };
-        let candidates = find_sibling_subtitles(&path);
+        let mut candidates: Vec<PathBuf> = find_sibling_subtitles(&path).into_iter().filter(|p| is_text_subtitle(p)).collect();
         if candidates.is_empty() {
             return;
         }
         let prefs: Vec<String> = self.settings.preferred_sub_langs.split([',', ';', ' ']).map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect();
-        let rank = |p: &PathBuf| -> usize {
-            let hint = subtitle_language_hint(p);
-            hint.and_then(|h| media_player_400_core::lang::preference_rank(&prefs, &h)).unwrap_or(usize::MAX - 1)
-        };
-        let best = if prefs.is_empty() { candidates.first() } else { candidates.iter().min_by_key(|p| rank(p)) };
-        if let Some(p) = best.cloned() {
-            self.load_subtitle_file(&p, true);
+        if !prefs.is_empty() {
+            candidates.sort_by_key(|p| {
+                let hint = subtitle_language_hint(p);
+                hint.and_then(|h| media_player_400_core::lang::preference_rank(&prefs, &h)).unwrap_or(usize::MAX - 1)
+            });
+        }
+        for p in candidates {
+            if self.load_subtitle_file(&p, true) {
+                break;
+            }
         }
     }
 
@@ -895,13 +901,24 @@ impl MediaPlayer400App {
         self.select_subtitles(choices[(cur + 1) % choices.len()]);
     }
 
-    pub fn load_subtitle_file(&mut self, path: &Path, quiet: bool) {
+    pub fn load_subtitle_file(&mut self, path: &Path, quiet: bool) -> bool {
+        const MAX_SUB_FILE_BYTES: u64 = 32 << 20;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if let Ok(meta) = std::fs::metadata(path)
+            && meta.len() > MAX_SUB_FILE_BYTES
+        {
+            if !quiet {
+                self.toast(ToastKind::Error, tf(T::SubtitleLoadFailed, &[&name]), Some("file too large (> 32 MiB)".to_owned()));
+            }
+            return false;
+        }
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) => {
-                self.toast(ToastKind::Error, tf(T::SubtitleLoadFailed, &[&name]), Some(e.to_string()));
-                return;
+                if !quiet {
+                    self.toast(ToastKind::Error, tf(T::SubtitleLoadFailed, &[&name]), Some(e.to_string()));
+                }
+                return false;
             }
         };
         let ext = path.extension().and_then(|e| e.to_str());
@@ -913,9 +930,20 @@ impl MediaPlayer400App {
                 if !quiet {
                     self.toast(ToastKind::Success, tf(T::LoadedSubtitles, &[&name]), None);
                 }
+                true
             }
-            Ok(_) => self.toast(ToastKind::Error, tf(T::SubtitleLoadFailed, &[&name]), Some(t(T::SubtitleEmpty).to_owned())),
-            Err(e) => self.toast(ToastKind::Error, tf(T::SubtitleLoadFailed, &[&name]), Some(e.to_string())),
+            Ok(_) => {
+                if !quiet {
+                    self.toast(ToastKind::Error, tf(T::SubtitleLoadFailed, &[&name]), Some(t(T::SubtitleEmpty).to_owned()));
+                }
+                false
+            }
+            Err(e) => {
+                if !quiet {
+                    self.toast(ToastKind::Error, tf(T::SubtitleLoadFailed, &[&name]), Some(e.to_string()));
+                }
+                false
+            }
         }
     }
 
@@ -1055,10 +1083,7 @@ impl MediaPlayer400App {
         let disp = display_size(frame.width, frame.height, frame.sar, rotation, self.view.aspect);
         let (w, h) = (disp.x.round().max(1.0) as u32, disp.y.round().max(1.0) as u32);
         let view = crate::video::gpu::FrameView::from_frame(&frame);
-        let z = self.view.zoom.clamp(0.1, 16.0);
-        let px = if self.stage_rect.width() > 1.0 { 2.0 * self.view.pan.x / self.stage_rect.width() } else { 0.0 };
-        let py = if self.stage_rect.height() > 1.0 { -2.0 * self.view.pan.y / self.stage_rect.height() } else { 0.0 };
-        let dst = [px - z, py - z, px + z, py + z];
+        let dst = screenshot_dst_ndc(self.stage_rect, disp, &self.view, self.ctx.pixels_per_point());
         let params = crate::video::DrawParams { dst, rotation, flip_h: self.view.flip_h, adjust: self.view.adjust, ..Default::default() };
         match crate::video::gpu::render_to_rgba(&rs.device, &rs.queue, &view, &params, w, h) {
             Some(rgba) => {
@@ -1096,10 +1121,9 @@ impl MediaPlayer400App {
     // Dialog answers & Folder scanning
     // =============================================================================================
 
-    pub fn open_folder_path(&mut self, path: &Path, append: bool) {
-        let found = scan_folder(path, true);
+    pub fn apply_opened_folder(&mut self, path: &Path, found: Vec<PathBuf>, append: bool) {
         if found.is_empty() {
-            self.toast(ToastKind::Warning, "Aucun média trouvé dans ce dossier".to_owned(), None);
+            self.toast(ToastKind::Warning, t(T::NothingToPlay).to_owned(), None);
             return;
         }
 
@@ -1113,6 +1137,11 @@ impl MediaPlayer400App {
         // Set advanced mode and switch to Vidéos tab
         self.settings.advanced_mode = true;
         self.advanced_tab = crate::ui::advanced::AdvancedTab::Videos;
+        self.populate_folder_entries(path, found, append);
+        self.touch_settings();
+    }
+
+    fn populate_folder_entries(&mut self, path: &Path, found: Vec<PathBuf>, append: bool) {
         self.current_folder = Some(path.to_path_buf());
 
         // Update playlist queue
@@ -1136,13 +1165,16 @@ impl MediaPlayer400App {
         }
 
         if append {
-            self.folder_entries.extend(new_entries);
+            for entry in new_entries {
+                if !self.folder_entries.iter().any(|e| e.source == entry.source) {
+                    self.folder_entries.push(entry);
+                }
+            }
         } else {
             self.folder_entries = new_entries;
         }
 
         self.spawn_thumbnail_generation();
-        self.touch_settings();
     }
 
     pub fn spawn_thumbnail_generation(&mut self) {
@@ -1156,6 +1188,7 @@ impl MediaPlayer400App {
 
         std::thread::Builder::new()
             .name("400_media_player-folder-thumbs".into())
+            .stack_size(4 * 1024 * 1024)
             .spawn(move || {
                 for source in sources {
                     if stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1180,8 +1213,10 @@ impl MediaPlayer400App {
                     let inputs = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
                     self.open_inputs(inputs, append);
                 }
-                Answer::Folder { path, append } => self.open_folder_path(&path, append),
-                Answer::Subtitle(p) => self.load_subtitle_file(&p, false),
+                Answer::Folder { path, found, append } => self.apply_opened_folder(&path, found, append),
+                Answer::Subtitle(p) => {
+                    self.load_subtitle_file(&p, false);
+                }
                 Answer::LoadPlaylist(p) => self.open_inputs(vec![p.to_string_lossy().into_owned()], false),
                 Answer::SavePlaylist(p) => self.save_playlist_to(&p),
                 Answer::ScreenshotFolder(p) => {
@@ -1193,6 +1228,11 @@ impl MediaPlayer400App {
                     self.toast_with(ToastKind::Success, tf(T::ScreenshotSaved, &[&name]), Some(t(T::ShowInFolder).to_owned()), Some(ToastAction::Reveal(p)));
                 }
                 Answer::ScreenshotFailed(e) => self.toast(ToastKind::Error, tf(T::ScreenshotFailed, &[&e]), None),
+                Answer::StartupFolder { path, found } => {
+                    if self.settings.advanced_mode && self.source.is_none() && self.playlist.is_empty() && !found.is_empty() {
+                        self.populate_folder_entries(&path, found, false);
+                    }
+                }
             }
         }
     }
@@ -1323,6 +1363,20 @@ impl MediaPlayer400App {
     }
 }
 
+fn screenshot_dst_ndc(stage: egui::Rect, disp: egui::Vec2, view: &crate::video::ViewState, ppp: f32) -> [f32; 4] {
+    let z = view.zoom.clamp(0.1, 16.0);
+    if (z - 1.0).abs() < 1e-4 && view.pan == egui::Vec2::ZERO {
+        return [-1.0, -1.0, 1.0, 1.0];
+    }
+    if stage.width() <= 1.0 || stage.height() <= 1.0 {
+        return [-z, -z, z, z];
+    }
+    let neutral = crate::video::ViewState { zoom: 1.0, pan: egui::Vec2::ZERO, ..*view };
+    let base = crate::video::dest_rect(stage, disp, &neutral, ppp);
+    let cur = crate::video::dest_rect(stage, disp, view, ppp);
+    crate::video::to_ndc(cur, base)
+}
+
 fn format_secs(v: f64) -> String {
     if (v - v.round()).abs() < 1e-6 { format!("{}", v.round() as i64) } else { format!("{v:.1}") }
 }
@@ -1372,5 +1426,23 @@ mod tests {
         let c = engine_config(&s, true, false);
         assert!(c.hw_decode && !c.generate_thumbnails && c.allow_16bit_textures);
         assert_eq!(c.lang_prefs.audio, vec!["fr".to_owned(), "en".to_owned()]);
+    }
+
+    #[test]
+    fn screenshot_ndc_maps_pan_against_fitted_picture() {
+        let stage = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1600.0, 900.0));
+        // 4:3 picture fitted inside a 16:9 stage → base picture is 1200×900.
+        let disp = egui::vec2(640.0, 480.0);
+        let neutral = crate::video::ViewState::default();
+        assert_eq!(screenshot_dst_ndc(stage, disp, &neutral, 1.0), [-1.0, -1.0, 1.0, 1.0]);
+
+        let panned = crate::video::ViewState { zoom: 2.0, pan: egui::vec2(150.0, -90.0), ..Default::default() };
+        let dst = screenshot_dst_ndc(stage, disp, &panned, 1.0);
+        // Horizontal pan of 150 px on a 1200 px picture is 2 * 150 / 1200 = +0.25 in NDC.
+        // Vertical pan of -90 px (up) on a 900 px picture is -2 * (-90) / 900 = +0.20 in NDC.
+        assert!((dst[0] - (0.25 - 2.0)).abs() < 1e-3, "{dst:?}");
+        assert!((dst[2] - (0.25 + 2.0)).abs() < 1e-3, "{dst:?}");
+        assert!((dst[1] - (0.20 - 2.0)).abs() < 1e-3, "{dst:?}");
+        assert!((dst[3] - (0.20 + 2.0)).abs() < 1e-3, "{dst:?}");
     }
 }

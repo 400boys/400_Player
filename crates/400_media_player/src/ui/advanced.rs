@@ -1,4 +1,4 @@
-//! The Advanced Studio & Library Dashboard mode for 400_Player.
+//! The Advanced Studio & Library Dashboard mode for 400 Media Player.
 //!
 //! Inspired by the modern HTML 400Player interface, providing:
 //! - A 212px sidebar with 400Player branding, navigation (Accueil, Vidéos, Musique, Favoris, etc.)
@@ -180,7 +180,7 @@ impl MediaPlayer400App {
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add_space(18.0);
-                ui.label(RichText::new("400Player v0.1.0").font(FontId::new(10.0, fonts::medium())).color(p.text_faint));
+                ui.label(RichText::new(format!("400 Media Player v{}", media_player_400_core::APP_VERSION)).font(FontId::new(10.0, fonts::medium())).color(p.text_faint));
             });
         });
 
@@ -224,7 +224,7 @@ impl MediaPlayer400App {
 
                 ui.add_space(6.0);
 
-                // Button: Ouvrir un dossier (with 400_Player logo green hue)
+                // Button: Ouvrir un dossier (with 400 Media Player logo green hue)
                 let logo_green = Color32::from_rgb(61, 230, 201);
                 let btn_folder = ui.add(
                     egui::Button::new(
@@ -257,7 +257,7 @@ impl MediaPlayer400App {
 
                 // Quick Skin / Accent Switcher
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Skins:").font(FontId::new(11.5, fonts::medium())).color(p.text_dim));
+                    ui.label(RichText::new(tr("Thèmes :", "Skins:")).font(FontId::new(11.5, fonts::medium())).color(p.text_dim));
 
                     let skins = [
                         (tr("Menthe", "Mint"), Accent::Cyan, Color32::from_rgb(61, 230, 201)),

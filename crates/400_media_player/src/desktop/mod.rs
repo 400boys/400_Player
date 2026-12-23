@@ -1,14 +1,15 @@
 #![allow(dead_code)]
 //! Desktop integration: how the rest of the session sees the player, and how it is told what to do.
 //!
-//! * **Media keys, `playerctl`, the media widgets of GNOME and KDE** speak MPRIS over D-Bus: the
-//!   player publishes what it plays and obeys play, pause, seek, volume…
+//! * **Media keys, `playerctl`, the media widgets of GNOME and KDE** speak MPRIS over D-Bus on Linux:
+//!   the player publishes what it plays and obeys play, pause, seek, volume…
 //! * **One window**: starting 400_media_player again while it runs hands the files over to the running
 //!   window (the second process exits at once) unless `--new-instance` is given or the setting is
 //!   off.
 //!
-//! Linux has an implementation (D-Bus through `zbus`); on the other systems every call here does
-//! nothing (Windows and macOS have their own media-control APIs, which are not wired up yet).
+//! Linux uses D-Bus (`zbus`) for both MPRIS and single-window handover; Windows and macOS implement
+//! single-window handover over an authenticated local loopback socket (system media controls such as
+//! SMTC / Now Playing are not wired up yet).
 //!
 //! The interface never waits for the bus: it posts a [`State`] and collects [`Command`]s, and all the
 //! talking happens on threads of its own.
@@ -77,7 +78,7 @@ pub const MIME_TYPES: &[&str] = &[
 ];
 
 /// The URL schemes `OpenUri` accepts.
-pub const URI_SCHEMES: &[&str] = &["file", "http", "https", "ftp", "rtmp", "rtsp"];
+pub const URI_SCHEMES: &[&str] = &["file", "http", "https"];
 
 /// The three states MPRIS knows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

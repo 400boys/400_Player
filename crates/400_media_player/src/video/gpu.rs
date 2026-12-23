@@ -205,6 +205,20 @@ fn tex_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
+/// Validates a plane's dimensions, stride alignment and byte length before texture upload.
+fn plane_upload_bytes(p: &PlaneView<'_>, fmt: wgpu::TextureFormat, max_dim: u32) -> Option<usize> {
+    if p.width == 0 || p.height == 0 || p.width > max_dim || p.height > max_dim || p.stride > u32::MAX as usize {
+        return None;
+    }
+    let bpt = bytes_per_texel(fmt);
+    let row_bytes = (p.width as usize).checked_mul(bpt)?;
+    if p.stride < row_bytes || !p.stride.is_multiple_of(bpt) {
+        return None;
+    }
+    let needed = p.stride.checked_mul((p.height as usize).saturating_sub(1))?.checked_add(row_bytes)?;
+    (p.data.len() >= needed).then_some(needed)
+}
+
 impl VideoGpu {
     pub fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("400_media_player video shader"), source: wgpu::ShaderSource::Wgsl(SHADER.into()) });
@@ -382,11 +396,18 @@ impl VideoGpu {
         }
         let t0 = std::time::Instant::now();
         let formats = plane_formats(frame.layout);
+        let max_dim = device.limits().max_texture_dimension_2d;
         let mut dims = [(0, 0); 3];
-        for (slot, plane) in dims.iter_mut().zip(frame.planes.iter()) {
-            if let Some(p) = plane {
-                *slot = (p.width, p.height);
-            }
+        let mut needed_bytes = [0usize; 3];
+        for (i, ((fmt, plane), (slot, need))) in formats.iter().zip(frame.planes.iter()).zip(dims.iter_mut().zip(needed_bytes.iter_mut())).enumerate() {
+            let Some(fmt) = *fmt else { continue };
+            let Some(p) = *plane else { return false };
+            let Some(needed) = plane_upload_bytes(&p, fmt, max_dim) else {
+                tracing::warn!("plane {i}: {} bytes for {}x{} (stride {}, max_dim {max_dim})", p.data.len(), p.width, p.height, p.stride);
+                return false;
+            };
+            *slot = (p.width, p.height);
+            *need = needed;
         }
         let key = FrameKey { layout: frame.layout, dims };
         if self.frame.as_ref().is_none_or(|f| f.key != key) && !self.rebuild(device, frame) {
@@ -394,15 +415,8 @@ impl VideoGpu {
         }
         let Some(gpu) = self.frame.as_ref() else { return false };
         let mut ti = 0;
-        for (i, (fmt, plane)) in formats.iter().zip(frame.planes.iter()).enumerate() {
-            let (Some(fmt), Some(p)) = (*fmt, *plane) else { continue };
-            let bpt = bytes_per_texel(fmt);
-            let row_bytes = p.width as usize * bpt;
-            let needed = p.stride * (p.height as usize).saturating_sub(1) + row_bytes;
-            if p.stride < row_bytes || p.data.len() < needed {
-                tracing::warn!("plane {i}: {} bytes for {}x{} (stride {})", p.data.len(), p.width, p.height, p.stride);
-                return false;
-            }
+        for ((fmt, plane), &needed) in formats.iter().zip(frame.planes.iter()).zip(needed_bytes.iter()) {
+            let (Some(_), Some(p)) = (*fmt, *plane) else { continue };
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo { texture: &gpu.textures[ti], mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
                 &p.data[..needed],
@@ -488,7 +502,8 @@ impl VideoGpu {
 /// window shows (colour conversion, HDR tone mapping, rotation) — and the way the tests read the
 /// shader's output back.
 pub fn render_to_rgba(device: &wgpu::Device, queue: &wgpu::Queue, frame: &FrameView, params: &DrawParams, width: u32, height: u32) -> Option<Vec<u8>> {
-    if width == 0 || height == 0 || width > 16_384 || height > 16_384 {
+    let max_dim = device.limits().max_texture_dimension_2d.min(16_384);
+    if width == 0 || height == 0 || width > max_dim || height > max_dim {
         return None;
     }
     let mut gpu = VideoGpu::new(device, wgpu::TextureFormat::Rgba8Unorm);
@@ -558,4 +573,28 @@ pub fn render_to_rgba(device: &wgpu::Device, queue: &wgpu::Queue, frame: &FrameV
     drop(mapped);
     buf.unmap();
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plane_upload_validation_rejects_zero_oversized_and_unaligned_planes() {
+        let data = vec![0u8; 64];
+        let ok = PlaneView { data: &data, stride: 16, width: 4, height: 4 };
+        assert_eq!(plane_upload_bytes(&ok, wgpu::TextureFormat::Rgba8Unorm, 8192), Some(64));
+
+        // Zero dimension must be rejected.
+        let zero = PlaneView { data: &data, stride: 16, width: 0, height: 4 };
+        assert_eq!(plane_upload_bytes(&zero, wgpu::TextureFormat::Rgba8Unorm, 8192), None);
+
+        // Exceeding adapter max_texture_dimension_2d must be rejected.
+        let big = PlaneView { data: &data, stride: 16, width: 9000, height: 1 };
+        assert_eq!(plane_upload_bytes(&big, wgpu::TextureFormat::R8Unorm, 8192), None);
+
+        // Unaligned stride for 16-bit texture (bpt = 2) must be rejected.
+        let unaligned = PlaneView { data: &data, stride: 9, width: 4, height: 2 };
+        assert_eq!(plane_upload_bytes(&unaligned, wgpu::TextureFormat::R16Unorm, 8192), None);
+    }
 }

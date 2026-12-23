@@ -147,7 +147,8 @@ fn parse_line(line: &str) -> Result<Option<Step>, String> {
         return Ok(None);
     }
     let (cmd, rest) = line.split_once(char::is_whitespace).map_or((line, ""), |(c, r)| (c, r.trim()));
-    let num = |s: &str| s.trim().parse::<f64>().map_err(|_| format!("not a number: {s:?}"));
+    let num = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("not a finite number: {s:?}"));
+    let non_neg = |s: &str| num(s).and_then(|v| if v >= 0.0 { Ok(v) } else { Err(format!("expected non-negative number: {s:?}")) });
     let two = |s: &str| -> Result<(f32, f32), String> {
         let mut it = s.split_whitespace();
         match (it.next(), it.next()) {
@@ -156,9 +157,9 @@ fn parse_line(line: &str) -> Result<Option<Step>, String> {
         }
     };
     let step = match cmd.to_ascii_lowercase().as_str() {
-        "wait" => Step::Wait(num(rest)?),
-        "wait_frames" => Step::WaitFrames(num(rest)? as u32),
-        "wait_play" => Step::WaitPlay(num(rest)?),
+        "wait" => Step::Wait(non_neg(rest)?),
+        "wait_frames" => Step::WaitFrames(non_neg(rest)?.round().min(f64::from(u32::MAX)) as u32),
+        "wait_play" => Step::WaitPlay(non_neg(rest)?),
         "key" => {
             let (k, m) = parse_combo(rest).ok_or_else(|| format!("unknown key {rest:?}"))?;
             Step::Key(k, m)
@@ -213,6 +214,9 @@ fn parse_line(line: &str) -> Result<Option<Step>, String> {
         }
         "resize" => {
             let (w, h) = two(rest)?;
+            if w <= 0.0 || h <= 0.0 {
+                return Err("resize dimensions must be positive".to_owned());
+            }
             Step::Resize(w, h)
         }
         "shot" => Step::Shot(rest.to_owned()),
@@ -220,7 +224,7 @@ fn parse_line(line: &str) -> Result<Option<Step>, String> {
             let (what, value) = rest.split_once(char::is_whitespace).map(|(a, b)| (a, b.trim())).ok_or("expect needs a name and a value")?;
             match what {
                 "state" => Step::ExpectState(parse_state(value).ok_or_else(|| format!("unknown state {value:?}"))?),
-                "pos_ge" => Step::ExpectPosGe(num(value)?),
+                "pos_ge" => Step::ExpectPosGe(non_neg(value)?),
                 other => return Err(format!("cannot expect {other:?}")),
             }
         }
@@ -413,10 +417,16 @@ impl Automation {
                             }
                             match buf.save(&path) {
                                 Ok(()) => eprintln!("AUTOMATION shot {} ({w}×{h})", path.display()),
-                                Err(e) => eprintln!("AUTOMATION FAIL: cannot write {}: {e}", path.display()),
+                                Err(e) => {
+                                    EXIT_CODE.fetch_add(1, Ordering::Relaxed);
+                                    eprintln!("AUTOMATION FAIL: cannot write {}: {e}", path.display());
+                                }
                             }
                         }
-                        None => eprintln!("AUTOMATION FAIL: bad screenshot buffer"),
+                        None => {
+                            EXIT_CODE.fetch_add(1, Ordering::Relaxed);
+                            eprintln!("AUTOMATION FAIL: bad screenshot buffer");
+                        }
                     }
                     done.store(true, Ordering::Release);
                     repaint.request_repaint();
@@ -486,6 +496,9 @@ mod tests {
         assert!(Automation::parse("key nonsense+zz", PathBuf::new()).is_err());
         assert!(Automation::parse("action NoSuchAction", PathBuf::new()).is_err());
         assert!(Automation::parse("click 1", PathBuf::new()).is_err());
+        assert!(Automation::parse("wait -1", PathBuf::new()).is_err());
+        assert!(Automation::parse("wait NaN", PathBuf::new()).is_err());
+        assert!(Automation::parse("resize 0 720", PathBuf::new()).is_err());
     }
 
     #[test]

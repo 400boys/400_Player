@@ -43,7 +43,7 @@ pub fn codec_display(codec: &str) -> String {
     name.to_owned()
 }
 
-/// A readable container name from FFmpeg's demuxer name(s): `"mov,mp4,m4a,3gp,3g2,mj2" → "MP4 / MOV"`.
+/// A readable container name from the engine's demuxer name(s): `"mov,mp4,m4a,3gp,3g2,mj2" → "MP4 / MOV"`.
 pub fn container_display(demuxer: &str) -> String {
     let d = demuxer.trim().to_ascii_lowercase();
     let first = d.split(',').next().unwrap_or("");
