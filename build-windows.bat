@@ -26,7 +26,7 @@ rustc --version
 echo.
 
 echo [2/3] Compilation de 400 Media Player.exe en mode Release optimise...
-cargo build --release --bin media_player_400
+cargo build --release --locked --bin media_player_400
 if errorlevel 1 (
     echo.
     echo [ERREUR] La compilation a echoue.

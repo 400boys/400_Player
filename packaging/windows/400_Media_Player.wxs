@@ -1,0 +1,359 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product
+    Id="*"
+    Name="400 Media Player"
+    Language="1036"
+    Codepage="1252"
+    Version="$(var.Version)"
+    Manufacturer="400 Media Player"
+    UpgradeCode="A9C7F140-4000-4B8E-9D1A-400E7A202601">
+
+    <Package
+      InstallerVersion="500"
+      Compressed="yes"
+      InstallScope="perMachine"
+      InstallPrivileges="elevated"
+      Platform="x64"
+      SummaryCodepage="1252"
+      Description="Installateur 400 Media Player (x64)"
+      Comments="400 Media Player — Lecteur multimédia autonome 100 % pur Rust, sans FFmpeg." />
+
+    <MajorUpgrade
+      DowngradeErrorMessage="Une version plus récente de [ProductName] est déjà installée sur cet ordinateur." />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Icône application et métadonnées Programmes et fonctionnalités -->
+    <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPCOMMENTS" Value="Lecteur multimédia autonome 100 % pur Rust (sans FFmpeg)." />
+
+    <!-- Option de lancement en fin d'installation -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Lancer 400 Media Player" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#File_400MediaPlayerExe]" />
+    <CustomAction
+      Id="LaunchApplication"
+      BinaryKey="WixCA"
+      DllEntry="WixShellExec"
+      Impersonate="yes" />
+
+    <!-- Visuels et contrat de licence RTF -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtfPath)" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(var.BannerBmpPath)" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.DialogBmpPath)" />
+
+    <UI>
+      <UIRef Id="WixUI_FeatureTree" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication">
+        WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed
+      </Publish>
+    </UI>
+
+    <!-- Arborescence de répertoires -->
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramFiles64Folder">
+        <Directory Id="INSTALLFOLDER" Name="400 Media Player" />
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Directory Id="ApplicationProgramsFolder" Name="400 Media Player" />
+      </Directory>
+      <Directory Id="DesktopFolder" Name="Desktop" />
+    </Directory>
+
+    <!-- Composants applicatifs (binaire, licences, documentation, App Paths) -->
+    <DirectoryRef Id="INSTALLFOLDER">
+      <Component Id="Cmp_MainExecutable" Guid="B400F001-4000-4E11-8A01-400E7A202601" Win64="yes">
+        <File
+          Id="File_400MediaPlayerExe"
+          Name="400 Media Player.exe"
+          Source="$(var.DistDir)\400 Media Player.exe"
+          KeyPath="yes" />
+        <RegistryValue
+          Root="HKLM"
+          Key="Software\Microsoft\Windows\CurrentVersion\App Paths\400 Media Player.exe"
+          Type="string"
+          Value="[#File_400MediaPlayerExe]" />
+        <RegistryValue
+          Root="HKLM"
+          Key="Software\Microsoft\Windows\CurrentVersion\App Paths\400 Media Player.exe"
+          Name="Path"
+          Type="string"
+          Value="[INSTALLFOLDER]" />
+      </Component>
+
+      <Component Id="Cmp_ReadmeFr" Guid="B400F002-4000-4E11-8A02-400E7A202601" Win64="yes">
+        <File Id="File_ReadmeFr" Name="README.md" Source="$(var.DistDir)\README.md" KeyPath="yes" />
+      </Component>
+
+      <Component Id="Cmp_ReadmeEn" Guid="B400F003-4000-4E11-8A03-400E7A202601" Win64="yes">
+        <File Id="File_ReadmeEn" Name="README.en.md" Source="$(var.DistDir)\README.en.md" KeyPath="yes" />
+      </Component>
+
+      <Component Id="Cmp_LicenseMit" Guid="B400F004-4000-4E11-8A04-400E7A202601" Win64="yes">
+        <File Id="File_LicenseMit" Name="LICENSE-MIT" Source="$(var.DistDir)\LICENSE-MIT" KeyPath="yes" />
+      </Component>
+
+      <Component Id="Cmp_LicenseApache" Guid="B400F005-4000-4E11-8A05-400E7A202601" Win64="yes">
+        <File Id="File_LicenseApache" Name="LICENSE-APACHE" Source="$(var.DistDir)\LICENSE-APACHE" KeyPath="yes" />
+      </Component>
+
+      <Component Id="Cmp_Notice" Guid="B400F006-4000-4E11-8A06-400E7A202601" Win64="yes">
+        <File Id="File_Notice" Name="NOTICE" Source="$(var.DistDir)\NOTICE" KeyPath="yes" />
+      </Component>
+
+      <!-- Menu contextuel Explorateur : clic droit sur TOUT FICHIER (*) -->
+      <Component Id="Cmp_ContextMenu_Files" Guid="B400C001-4000-4E11-9B01-400E7A202601" Win64="yes">
+        <RegistryKey Root="HKLM" Key="Software\Classes\*\shell\400MediaPlayer_01_Play" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="Lire avec 400 Media Player" KeyPath="yes" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot;,0" />
+          <RegistryValue Name="MultiSelectModel" Type="string" Value="Player" />
+          <RegistryKey Key="command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot; -- &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\*\shell\400MediaPlayer_02_Enqueue" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="Ajouter à la liste de lecture de 400 Media Player" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot;,0" />
+          <RegistryValue Name="MultiSelectModel" Type="string" Value="Player" />
+          <RegistryKey Key="command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot; --enqueue -- &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
+
+      <!-- Menu contextuel Explorateur : clic droit sur TOUT DOSSIER (Directory) -->
+      <Component Id="Cmp_ContextMenu_Folders" Guid="B400C002-4000-4E11-9B02-400E7A202601" Win64="yes">
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\shell\400MediaPlayer_01_Play" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="Lire avec 400 Media Player" KeyPath="yes" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot;,0" />
+          <RegistryValue Name="MultiSelectModel" Type="string" Value="Player" />
+          <RegistryKey Key="command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot; -- &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\shell\400MediaPlayer_02_Enqueue" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="Ajouter à la liste de lecture de 400 Media Player" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot;,0" />
+          <RegistryValue Name="MultiSelectModel" Type="string" Value="Player" />
+          <RegistryKey Key="command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot; --enqueue -- &quot;%1&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
+
+      <!-- Menu contextuel Explorateur : clic droit dans le FOND D'UN DOSSIER (Directory\Background) -->
+      <Component Id="Cmp_ContextMenu_FolderBackground" Guid="B400C003-4000-4E11-9B03-400E7A202601" Win64="yes">
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\Background\shell\400MediaPlayer_01_Play" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="Lire avec 400 Media Player" KeyPath="yes" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot;,0" />
+          <RegistryKey Key="command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot; -- &quot;%V&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+
+        <RegistryKey Root="HKLM" Key="Software\Classes\Directory\Background\shell\400MediaPlayer_02_Enqueue" ForceDeleteOnUninstall="yes">
+          <RegistryValue Type="string" Value="Ajouter à la liste de lecture de 400 Media Player" />
+          <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot;,0" />
+          <RegistryKey Key="command">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot; --enqueue -- &quot;%V&quot;" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
+
+      <!-- Enregistrement "Ouvrir avec" Windows pour les formats vidéo, audio et playlists -->
+      <Component Id="Cmp_OpenWithRegistration" Guid="B400A001-4000-4E11-9C01-400E7A202601" Win64="yes">
+        <RegistryKey Root="HKLM" Key="Software\Classes\Applications\400 Media Player.exe" ForceDeleteOnUninstall="yes">
+          <RegistryValue Name="FriendlyAppName" Type="string" Value="400 Media Player" KeyPath="yes" />
+          <RegistryKey Key="DefaultIcon">
+            <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot;,0" />
+          </RegistryKey>
+          <RegistryKey Key="shell\open">
+            <RegistryValue Type="string" Value="Lire avec 400 Media Player" />
+            <RegistryValue Name="Icon" Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot;,0" />
+            <RegistryKey Key="command">
+              <RegistryValue Type="string" Value="&quot;[INSTALLFOLDER]400 Media Player.exe&quot; -- &quot;%1&quot;" />
+            </RegistryKey>
+          </RegistryKey>
+          <RegistryKey Key="SupportedTypes">
+            <!-- Vidéo -->
+            <RegistryValue Name=".mp4" Type="string" Value="" />
+            <RegistryValue Name=".mkv" Type="string" Value="" />
+            <RegistryValue Name=".webm" Type="string" Value="" />
+            <RegistryValue Name=".avi" Type="string" Value="" />
+            <RegistryValue Name=".mov" Type="string" Value="" />
+            <RegistryValue Name=".m4v" Type="string" Value="" />
+            <RegistryValue Name=".wmv" Type="string" Value="" />
+            <RegistryValue Name=".flv" Type="string" Value="" />
+            <RegistryValue Name=".f4v" Type="string" Value="" />
+            <RegistryValue Name=".ts" Type="string" Value="" />
+            <RegistryValue Name=".m2ts" Type="string" Value="" />
+            <RegistryValue Name=".mts" Type="string" Value="" />
+            <RegistryValue Name=".mpg" Type="string" Value="" />
+            <RegistryValue Name=".mpeg" Type="string" Value="" />
+            <RegistryValue Name=".mpe" Type="string" Value="" />
+            <RegistryValue Name=".3gp" Type="string" Value="" />
+            <RegistryValue Name=".3g2" Type="string" Value="" />
+            <RegistryValue Name=".ogv" Type="string" Value="" />
+            <RegistryValue Name=".vob" Type="string" Value="" />
+            <RegistryValue Name=".divx" Type="string" Value="" />
+            <RegistryValue Name=".asf" Type="string" Value="" />
+            <RegistryValue Name=".rm" Type="string" Value="" />
+            <RegistryValue Name=".rmvb" Type="string" Value="" />
+            <RegistryValue Name=".mxf" Type="string" Value="" />
+            <RegistryValue Name=".y4m" Type="string" Value="" />
+            <RegistryValue Name=".ivf" Type="string" Value="" />
+            <RegistryValue Name=".mk3d" Type="string" Value="" />
+            <RegistryValue Name=".wtv" Type="string" Value="" />
+            <RegistryValue Name=".dvr-ms" Type="string" Value="" />
+            <RegistryValue Name=".evo" Type="string" Value="" />
+            <RegistryValue Name=".nut" Type="string" Value="" />
+            <RegistryValue Name=".mj2" Type="string" Value="" />
+            <RegistryValue Name=".qt" Type="string" Value="" />
+            <RegistryValue Name=".m2v" Type="string" Value="" />
+            <RegistryValue Name=".m1v" Type="string" Value="" />
+            <RegistryValue Name=".h264" Type="string" Value="" />
+            <RegistryValue Name=".264" Type="string" Value="" />
+            <RegistryValue Name=".hevc" Type="string" Value="" />
+            <RegistryValue Name=".265" Type="string" Value="" />
+            <RegistryValue Name=".av1" Type="string" Value="" />
+            <RegistryValue Name=".obu" Type="string" Value="" />
+            <!-- Audio -->
+            <RegistryValue Name=".mp3" Type="string" Value="" />
+            <RegistryValue Name=".flac" Type="string" Value="" />
+            <RegistryValue Name=".wav" Type="string" Value="" />
+            <RegistryValue Name=".ogg" Type="string" Value="" />
+            <RegistryValue Name=".oga" Type="string" Value="" />
+            <RegistryValue Name=".opus" Type="string" Value="" />
+            <RegistryValue Name=".m4a" Type="string" Value="" />
+            <RegistryValue Name=".m4b" Type="string" Value="" />
+            <RegistryValue Name=".aac" Type="string" Value="" />
+            <RegistryValue Name=".wma" Type="string" Value="" />
+            <RegistryValue Name=".aiff" Type="string" Value="" />
+            <RegistryValue Name=".aif" Type="string" Value="" />
+            <RegistryValue Name=".aifc" Type="string" Value="" />
+            <RegistryValue Name=".ape" Type="string" Value="" />
+            <RegistryValue Name=".wv" Type="string" Value="" />
+            <RegistryValue Name=".mka" Type="string" Value="" />
+            <RegistryValue Name=".ac3" Type="string" Value="" />
+            <RegistryValue Name=".eac3" Type="string" Value="" />
+            <RegistryValue Name=".dts" Type="string" Value="" />
+            <RegistryValue Name=".mp2" Type="string" Value="" />
+            <RegistryValue Name=".mpa" Type="string" Value="" />
+            <RegistryValue Name=".amr" Type="string" Value="" />
+            <RegistryValue Name=".caf" Type="string" Value="" />
+            <RegistryValue Name=".tta" Type="string" Value="" />
+            <RegistryValue Name=".tak" Type="string" Value="" />
+            <RegistryValue Name=".dsf" Type="string" Value="" />
+            <RegistryValue Name=".dff" Type="string" Value="" />
+            <RegistryValue Name=".mpc" Type="string" Value="" />
+            <RegistryValue Name=".spx" Type="string" Value="" />
+            <RegistryValue Name=".au" Type="string" Value="" />
+            <RegistryValue Name=".snd" Type="string" Value="" />
+            <RegistryValue Name=".w64" Type="string" Value="" />
+            <RegistryValue Name=".rf64" Type="string" Value="" />
+            <RegistryValue Name=".bwf" Type="string" Value="" />
+            <RegistryValue Name=".thd" Type="string" Value="" />
+            <RegistryValue Name=".truehd" Type="string" Value="" />
+            <RegistryValue Name=".mlp" Type="string" Value="" />
+            <RegistryValue Name=".alaw" Type="string" Value="" />
+            <RegistryValue Name=".ulaw" Type="string" Value="" />
+            <!-- Listes de lecture -->
+            <RegistryValue Name=".m3u" Type="string" Value="" />
+            <RegistryValue Name=".m3u8" Type="string" Value="" />
+            <RegistryValue Name=".pls" Type="string" Value="" />
+            <RegistryValue Name=".xspf" Type="string" Value="" />
+          </RegistryKey>
+        </RegistryKey>
+      </Component>
+    </DirectoryRef>
+
+    <!-- Raccourci Menu Démarrer -->
+    <DirectoryRef Id="ApplicationProgramsFolder">
+      <Component Id="Cmp_StartMenuShortcut" Guid="B4005001-4000-4E11-8D01-400E7A202601" Win64="yes">
+        <Shortcut
+          Id="StartMenuShortcut"
+          Name="400 Media Player"
+          Description="Lecteur multimédia autonome 100 % pur Rust (sans FFmpeg)"
+          Target="[INSTALLFOLDER]400 Media Player.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AppIcon.ico" />
+        <RemoveFolder Id="RemoveAppProgramsFolder" On="uninstall" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\400 Media Player\Installer"
+          Name="StartMenuShortcut"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <!-- Raccourci Bureau (optionnel, activé par défaut) -->
+    <DirectoryRef Id="DesktopFolder">
+      <Component Id="Cmp_DesktopShortcut" Guid="B4005002-4000-4E11-8D02-400E7A202601" Win64="yes">
+        <Shortcut
+          Id="DesktopShortcut"
+          Name="400 Media Player"
+          Description="Lecteur multimédia autonome 100 % pur Rust (sans FFmpeg)"
+          Target="[INSTALLFOLDER]400 Media Player.exe"
+          WorkingDirectory="INSTALLFOLDER"
+          Icon="AppIcon.ico" />
+        <RegistryValue
+          Root="HKCU"
+          Key="Software\400 Media Player\Installer"
+          Name="DesktopShortcut"
+          Type="integer"
+          Value="1"
+          KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+
+    <!-- Arbre des fonctionnalités -->
+    <Feature
+      Id="MainApplication"
+      Title="400 Media Player (Application principale)"
+      Description="Lecteur multimédia autonome 100 % pur Rust (sans FFmpeg), documentation et raccourci Menu Démarrer."
+      Level="1"
+      Absent="disallow"
+      ConfigurableDirectory="INSTALLFOLDER"
+      Display="expand">
+      <ComponentRef Id="Cmp_MainExecutable" />
+      <ComponentRef Id="Cmp_ReadmeFr" />
+      <ComponentRef Id="Cmp_ReadmeEn" />
+      <ComponentRef Id="Cmp_LicenseMit" />
+      <ComponentRef Id="Cmp_LicenseApache" />
+      <ComponentRef Id="Cmp_Notice" />
+      <ComponentRef Id="Cmp_StartMenuShortcut" />
+
+      <Feature
+        Id="ContextMenu"
+        Title="Menu contextuel Explorateur (fichiers et dossiers)"
+        Description="Ajoute « Lire avec 400 Media Player » et « Ajouter à la liste de lecture de 400 Media Player » au clic droit sur chaque fichier et dossier."
+        Level="1">
+        <ComponentRef Id="Cmp_ContextMenu_Files" />
+        <ComponentRef Id="Cmp_ContextMenu_Folders" />
+        <ComponentRef Id="Cmp_ContextMenu_FolderBackground" />
+      </Feature>
+
+      <Feature
+        Id="OpenWithRegistration"
+        Title="Associations « Ouvrir avec » (formats multimédias)"
+        Description="Enregistre 400 Media Player dans le menu « Ouvrir avec » pour les formats vidéo, audio et listes de lecture pris en charge."
+        Level="1">
+        <ComponentRef Id="Cmp_OpenWithRegistration" />
+      </Feature>
+
+      <Feature
+        Id="DesktopShortcutFeature"
+        Title="Raccourci sur le Bureau"
+        Description="Crée un raccourci 400 Media Player sur le Bureau Windows."
+        Level="1">
+        <ComponentRef Id="Cmp_DesktopShortcut" />
+      </Feature>
+    </Feature>
+  </Product>
+</Wix>
