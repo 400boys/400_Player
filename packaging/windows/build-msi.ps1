@@ -210,11 +210,13 @@ if ($LASTEXITCODE -ne 0) {
     throw "candle.exe a echoue avec le code $LASTEXITCODE"
 }
 
+$WixPdb = Join-Path $WorkDir "400_Media_Player.wixpdb"
 Write-Host "==> Liaison MSI + validation ICE (light.exe, fr-fr)..." -ForegroundColor Magenta
 & $Light -nologo `
     -ext WixUIExtension `
     -ext WixUtilExtension `
     -cultures:fr-fr `
+    -pdbout $WixPdb `
     -out $MsiPath `
     $WixObj
 if ($LASTEXITCODE -ne 0) {

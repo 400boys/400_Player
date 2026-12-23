@@ -25,9 +25,17 @@ Copy-Item "LICENSE-MIT" (Join-Path $Dist "LICENSE-MIT") -Force
 Copy-Item "LICENSE-APACHE" (Join-Path $Dist "LICENSE-APACHE") -Force
 Copy-Item "NOTICE" (Join-Path $Dist "NOTICE") -Force
 
+$PortableFiles = @(
+    (Join-Path $Dist "400 Media Player.exe"),
+    (Join-Path $Dist "README.md"),
+    (Join-Path $Dist "README.en.md"),
+    (Join-Path $Dist "LICENSE-MIT"),
+    (Join-Path $Dist "LICENSE-APACHE"),
+    (Join-Path $Dist "NOTICE")
+)
 $ZipPath = Join-Path $Root "400_media_player-$Version-$HostTriple.zip"
 if (Test-Path $ZipPath) { Remove-Item $ZipPath -Force }
-Compress-Archive -Path "$Dist\*" -DestinationPath $ZipPath
+Compress-Archive -Path $PortableFiles -DestinationPath $ZipPath
 
 Write-Host "==> Binaire autonome : $Dist\400 Media Player.exe" -ForegroundColor Green
 Write-Host "==> Archive portable : $ZipPath" -ForegroundColor Green
